@@ -277,6 +277,7 @@ function Get-FmpStorageData {
             $drive = Get-FmpStorageMatchedDrive -Disk $d -Physical $pds -Drives @(Get-FmpValue $predictors 'drives')
             $osDiskNumber = ConvertTo-FmpNullableInt (Get-FmpValue $drive 'Index')
             $prediction = Get-FmpStorageDiskPrediction -MatchedDrive $drive -Predictors $predictors
+            $predictionSource = 'wmi'
             $states = [ordered]@{ counters = 'not_collected'; association = 'not_collected'; prediction = $prediction['state'] }
             $metrics = [ordered]@{}
             $metricSources = [ordered]@{}
@@ -313,13 +314,46 @@ function Get-FmpStorageData {
                 }
             }
             $missing = @($expected | Where-Object { -not $metrics.Contains($_) })
+
+            # ---- Native consultative SMART reads (no elevation) ----
+            # The device is opened with zero desired access and only read-only
+            # IOCTLs are issued (src\common\SmartNative.ps1). Identity is
+            # verified against the inventory before any counter is attributed.
+            $native = $null
+            $nativeAttempt = ($null -ne $devNum -and $devNum -ge 0 -and $idCounts[[string]$devNum] -eq 1 -and $i -le 16)
+            if ($nativeAttempt -and $null -ne $osDiskNumber -and $osDiskNumber -ne $devNum) { $nativeAttempt = $false }
+            if ($nativeAttempt) {
+                $serialForNative = Get-FmpCleanString (Get-FmpValue $d 'SerialNumber')
+                if ($serialForNative -match '^(?:0+|unknown|none|n/a)$') { $serialForNative = '' }
+                $native = Get-FmpStorageNativeDeviceData -DiskNumber $devNum -BusType $bus -ExpectedSerialClean $serialForNative
+                if ((Get-FmpValue $native 'identity') -ne 'unverified') {
+                    # The merge mutates the metric dictionaries in place (Windows
+                    # provider values keep precedence; conflicts become records).
+                    $merge = Merge-FmpNativeReliabilityMetrics -Metrics $metrics -MetricSources $metricSources `
+                        -NativeMetrics (Get-FmpValue $native 'metrics') -NativeMetricSources (Get-FmpValue $native 'metricSources') `
+                        -NativeState (Get-FmpValue $native 'state')
+                    $native['divergences'] = @(Get-FmpValue $merge 'divergences')
+                    if ($null -eq $prediction['value'] -and $null -ne (Get-FmpValue $native 'predictFailure')) {
+                        $prediction = @{ value = [bool](Get-FmpValue $native 'predictFailure'); reason = $null }
+                        $states['prediction'] = 'ok'
+                        $predictionSource = 'native'
+                    }
+                }
+            }
+            if ($null -ne $native) {
+                $states['native'] = [string](Get-FmpValue $native 'state')
+            }
+            else { $states['native'] = 'not_collected' }
+
             # Legacy WMI failure prediction is not a substitute for an NVMe Health Log.
             $coverage = 'unavailable'
             if ($metrics.Count -gt 0 -or $null -ne $prediction['value']) { $coverage = 'partial' }
             if ($missing.Count -eq 0 -and ($bus -eq 'NVMe' -or $null -ne $prediction['value'])) { $coverage = 'available' }
-            $confidence = if ($coverage -eq 'available' -or $prediction['value'] -eq $true) { 'high' } elseif ($coverage -eq 'partial') { 'medium' } else { 'low' }
+            $nativeOk = ($null -ne $native -and (Get-FmpValue $native 'state') -eq 'ok' -and
+                (Get-FmpValue $native 'identity') -in @('verified', 'device-number'))
+            $confidence = if ($coverage -eq 'available' -or $prediction['value'] -eq $true -or $nativeOk) { 'high' } elseif ($coverage -eq 'partial') { 'medium' } else { 'low' }
             if ($null -ne $prediction['value']) {
-                $predictions.Add([ordered]@{ index = $i; diskRef = $diskRef; predictFailure = $prediction['value']; reason = $prediction['reason']; active = $true })
+                $predictions.Add([ordered]@{ index = $i; diskRef = $diskRef; predictFailure = $prediction['value']; reason = $prediction['reason']; active = $true; source = $predictionSource })
             }
             $model = Get-FmpCleanString (Get-FmpValue $d 'Model')
             if ($null -eq $model) { $model = Get-FmpCleanString (Get-FmpValue $d 'FriendlyName') }
@@ -330,6 +364,7 @@ function Get-FmpStorageData {
                 operationalStatus = if ($opRaw.Count -gt 0) { ($opRaw -join ',') } else { $null }
                 reliability = [ordered]@{ coverage = $coverage; confidence = $confidence; sources = $states
                     metrics = $metrics; metricSources = $metricSources; predictFailure = $prediction['value'] }
+                smartNative = $native
             })
         }
         $ctx.data['physicalDisks'] = $pdList.ToArray()
@@ -344,6 +379,30 @@ function Get-FmpStorageData {
         if ($smartState -ne 'pass') { Add-FmpLimitation -Ctx $ctx -Key 'smart_unavailable' -DetailText 'Per-device failure prediction was unavailable or incomplete.' }
         $ctx.data['smart'] = $smart
 
-        $null = New-FmpEvidence -Ctx $ctx -CheckId 'storage.volumes' -Summary 'Win32_LogicalDisk + Get-Volume + Get-PhysicalDisk + Storage reliability counters + WMI failure prediction' -Data $null
+        # Native consultative reads (device-opened, read-only IOCTLs): reported
+        # separately from the legacy WMI prediction, never as its substitute.
+        $nativeOkCount = 0
+        $nativeStates = New-Object System.Collections.Generic.List[string]
+        foreach ($disk in $pdList) {
+            $sn = Get-FmpValue $disk 'smartNative'
+            if ($null -eq $sn) { continue }
+            $nativeStates.Add([string](Get-FmpValue $sn 'state'))
+            if ((Get-FmpValue $sn 'state') -in @('ok', 'partial')) { $nativeOkCount++ }
+        }
+        $nativeSubState = 'not_collected'
+        if ($nativeStates.Count -gt 0) {
+            if ($nativeOkCount -gt 0) { $nativeSubState = 'pass' }
+            elseif ($nativeStates -contains 'access_denied') { $nativeSubState = 'access_denied' }
+            elseif ($nativeStates -contains 'error') { $nativeSubState = 'error' }
+            elseif ($nativeStates -contains 'unsupported') { $nativeSubState = 'unsupported' }
+            else { $nativeSubState = 'unknown' }
+        }
+        Add-FmpSubCheck -Ctx $ctx -Id 'storage.smartNative' -State $nativeSubState -Detail @{ devicesRead = $nativeOkCount }
+        if ($nativeSubState -notin @('pass', 'not_collected')) {
+            Add-FmpLimitation -Ctx $ctx -Key 'native_smart_unavailable' -DetailText 'Native device SMART reading was unavailable or inconclusive for every disk.'
+        }
+        $ctx.data['nativeSmart'] = [ordered]@{ state = $nativeSubState; devicesRead = $nativeOkCount; devices = $nativeStates.ToArray() }
+
+        $null = New-FmpEvidence -Ctx $ctx -CheckId 'storage.volumes' -Summary 'Win32_LogicalDisk + Get-Volume + Get-PhysicalDisk + Storage reliability counters + native consultative SMART reads + WMI failure prediction' -Data $null
     }
 }

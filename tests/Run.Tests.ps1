@@ -766,7 +766,7 @@ foreach ($file in @('Advanced.ps1', 'Events.ps1', 'Performance.ps1', 'Startup.ps
         if ($null -eq $resolved -or -not (Test-FmpLocaleKeyBoth ('limit.' + $resolved))) { $limitMissing.Add($file + ':' + $cmd.Extent.StartLineNumber) }
     }
 }
-Assert-FmpEqual -Name 'coletores: 29 pontos de limitacao (2.0: +1 Events, +2 Observation; Fase A: +2 Events, +2 Observation)' -Expected 29 -Actual $limitSites
+Assert-FmpEqual -Name 'coletores: 30 pontos de limitacao (2.0: +1 Events, +2 Observation; Fase A: +2 Events, +2 Observation; 0.2.1: +1 Storage nativo)' -Expected 30 -Actual $limitSites
 Assert-FmpTrue -Name 'coletores: todo ponto resolve limit.<chave> nos dois idiomas' -Condition ($limitMissing.Count -eq 0) -Detail ($limitMissing -join ', ')
 
 # 3. Score limitations carry keys.
@@ -1130,7 +1130,7 @@ $mockRoot = Join-Path $scratch 'mock-project'
 New-FmpOutputDirectory $mockRoot
 $mockCollectors = @{
     'System.ps1' = 'Get-FmpSystemData'; 'Events.ps1' = 'Get-FmpEventData'; 'Startup.ps1' = 'Get-FmpStartupData'
-    'Performance.ps1' = 'Get-FmpPerformanceData'; 'Storage.ps1' = 'Get-FmpStorageData'; 'Advanced.ps1' = 'Get-FmpAdvancedData'
+    'Performance.ps1' = 'Get-FmpPerformanceData'; 'Storage.ps1' = 'Get-FmpStorageData'; 'StorageSmart.ps1' = 'Get-FmpStorageData'; 'Advanced.ps1' = 'Get-FmpAdvancedData'
     'Observation.ps1' = 'Get-FmpObservationData'; 'Investigations.ps1' = 'Invoke-FmpInvestigationPlan'
 }
 foreach ($relative in $script:FmpSourceFiles) {
@@ -1328,6 +1328,9 @@ Assert-FmpEqual -Name 'R9 pacote sem tests/: -ValidateOnly exit 0' -Expected 0 -
 
 & powershell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File (Join-Path $root 'tests\Collector.Tests.ps1') *> $null
 Assert-FmpEqual -Name 'Suite isolada dos 6 coletores: exit 0' -Expected 0 -Actual $LASTEXITCODE
+
+& powershell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File (Join-Path $root 'tests\SmartNative.Tests.ps1') *> $null
+Assert-FmpEqual -Name 'Suite nativa SMART (parsing, identidade, policy): exit 0' -Expected 0 -Actual $LASTEXITCODE
 
 & powershell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File (Join-Path $root 'tests\Visual.Tests.ps1') *> $null
 Assert-FmpEqual -Name 'Suite visual do redesign (assets, CSP, escape, estados, impressao): exit 0' -Expected 0 -Actual $LASTEXITCODE

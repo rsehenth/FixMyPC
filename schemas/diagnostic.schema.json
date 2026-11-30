@@ -230,7 +230,24 @@
                   "predictFailure": { "type": ["boolean", "null"] },
                   "sources": { "type": "object", "additionalProperties": { "type": "string" } },
                   "metrics": { "type": "object", "additionalProperties": { "type": "number" } },
-                  "metricSources": { "type": "object", "additionalProperties": { "enum": ["counters", "association"] } }
+                  "metricSources": { "type": "object", "additionalProperties": { "enum": ["counters", "association", "native"] } }
+                }
+              },
+              "smartNative": {
+                "type": ["object", "null"],
+                "additionalProperties": true,
+                "description": "Per-device native consultative SMART reading (0.2.1): read-only device queries opened with zero desired access. Metrics are present only when the device actually returned them; a zero is a real zero. Identity records how the descriptor was tied to the inventory entry.",
+                "properties": {
+                  "state": { "enum": ["ok", "partial", "access_denied", "unsupported", "error", "not_attempted"] },
+                  "identity": { "enum": ["verified", "device-number", "unverified", "not-applicable", ""] },
+                  "attention": { "enum": ["", "warning", "critical"] },
+                  "propertyId": { "type": ["integer", "null"] },
+                  "win32": { "type": ["integer", "null"] },
+                  "sources": { "type": "object", "additionalProperties": { "type": "string" } },
+                  "metrics": { "type": "object" },
+                  "metricSources": { "type": "object", "additionalProperties": { "enum": ["native-nvme", "native-ata-predict", "native-ata-sct", "native-ata-stats"] } },
+                  "divergences": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+                  "limitations": { "type": "object", "additionalProperties": { "type": "string" } }
                 }
               }
             }

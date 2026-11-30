@@ -63,10 +63,22 @@ $script:BlockedCmdlets = @(
 )
 
 $script:SourceCache = @{
-    Common   = [System.IO.File]::ReadAllText((Join-Path $root 'src\common\Common.ps1'))
-    Policy   = [System.IO.File]::ReadAllText((Join-Path $root 'src\security\ReadOnlyPolicy.ps1'))
-    Evidence = [System.IO.File]::ReadAllText((Join-Path $root 'src\analysis\Evidence.ps1'))
+    Common       = [System.IO.File]::ReadAllText((Join-Path $root 'src\common\Common.ps1'))
+    Policy       = [System.IO.File]::ReadAllText((Join-Path $root 'src\security\ReadOnlyPolicy.ps1'))
+    Evidence     = [System.IO.File]::ReadAllText((Join-Path $root 'src\analysis\Evidence.ps1'))
+    SmartNative  = [System.IO.File]::ReadAllText((Join-Path $root 'src\common\SmartNative.ps1'))
+    StorageSmart = [System.IO.File]::ReadAllText((Join-Path $root 'src\collectors\StorageSmart.ps1'))
 }
+
+# Default probe stub: the native layer never touches a real device inside the
+# sandbox. Scenario tests override these functions via -MockScript (defined
+# after this stub, so the mock wins).
+$script:NativeStub = @'
+function Get-FmpSmartNativeDescriptor { param([int]$DiskNumber) return [ordered]@{ state = 'unsupported'; bytes = $null; win32 = 1 } }
+function Get-FmpSmartNativeNvmeLog { param([int]$DiskNumber, [int]$PropertyId, [int]$DataType, [int]$RequestValue) return [ordered]@{ state = 'unsupported'; bytes = $null; win32 = 1 } }
+function Get-FmpSmartNativeAtaLog { param([int]$DiskNumber, [int]$PropertyId, [int]$LogAddress, [int]$SubValue) return [ordered]@{ state = 'unsupported'; bytes = $null; win32 = 1 } }
+function Get-FmpSmartNativeAtaPredict { param([int]$DiskNumber) return [ordered]@{ state = 'unsupported'; bytes = $null; win32 = 1 } }
+'@
 
 function Invoke-FmpIsolatedCollector {
     param(
@@ -114,8 +126,11 @@ $($sentinelSb.ToString())
 $($script:SourceCache.Common)
 $($script:SourceCache.Policy)
 $($script:SourceCache.Evidence)
+$($script:SourceCache.SmartNative)
+$($script:SourceCache.StorageSmart)
 function Get-FmpRoot { return `$script:FmpRoot }
 $collectorCode
+$($script:NativeStub)
 $MockScript
 `$__res = & {
     $InvocationScript
@@ -411,6 +426,150 @@ Assert-FmpTrue -Name 'HDD Windows health does not hide denied sources or manufac
 Assert-FmpTrue -Name 'Storage identifiers used for matching never leave the collector' -Condition ((ConvertTo-FmpJsonText -Data $stEdge.Output) -notmatch 'SYNTH-(NVME|SATA|PNP|HDD)')
 Assert-FmpTrue -Name 'Storage unlettered Warning volume is captured (not dropped or NUL-char keyed)' -Condition (@(Get-FmpValue $stEdge.Output 'data.volumes' | Where-Object { $_.healthStatus -eq 'Warning' }).Count -eq 1) -Detail (ConvertTo-FmpJsonText @{ vols = $stEdge.Output.data.volumes; errs = $stEdge.Output.errors })
 Assert-FmpTrue -Name 'Storage maps volume C: to physical disk index 0' -Condition (@(Get-FmpValue $stEdge.Output 'data.volumes[0].physicalDiskIndices') -contains 0)
+
+# ---- 2b. Native consultative SMART reads inside the storage collector ----
+# The probe layer is mocked per device number; parsing and identity gating run
+# for real. Byte builders mirror the wire format (see SmartNative.Tests.ps1).
+$nativeBuilders = @'
+function Test-PutU32 { param([byte[]]$Buffer, [int]$Offset, [uint32]$Value) for ($i = 0; $i -lt 4; $i++) { $Buffer[$Offset + $i] = [byte](($Value -shr (8 * $i)) -band 0xFF) } }
+function Test-NewDescriptor { param([string]$Serial, [int]$BusType)
+    $b = New-Object byte[] 4096
+    Test-PutU32 $b 0 ([uint32]1)
+    Test-PutU32 $b 4 ([uint32]4096)
+    Test-PutU32 $b 24 ([uint32]100)
+    $b[28] = [byte]$BusType
+    $bytes = [System.Text.Encoding]::ASCII.GetBytes($Serial)
+    [Array]::Copy($bytes, 0, $b, 100, $bytes.Length)
+    return $b
+}
+function Test-NewNvmeHealth { param([int]$Kelvin, [uint64]$Hours, [byte]$Used, [byte]$Spare)
+    $b = New-Object byte[] 512
+    $b[0] = 0
+    $b[1] = [byte]($Kelvin -band 0xFF); $b[2] = [byte](($Kelvin -shr 8) -band 0xFF)
+    $b[3] = $Spare; $b[4] = 10; $b[5] = $Used
+    for ($i = 0; $i -lt 8; $i++) { $b[128 + $i] = [byte](($Hours -shr (8 * $i)) -band 0xFF) }
+    return $b
+}
+function Test-NewProtocol { param([byte[]]$Payload, [int]$ProtocolType = 3, [int]$DataType, [int]$RequestValue, [int]$SubValue = 0, [int]$DataLength)
+    $out = New-Object byte[] (48 + $Payload.Length)
+    Test-PutU32 $out 0 ([uint32]48)
+    Test-PutU32 $out 4 ([uint32](48 + $Payload.Length))
+    Test-PutU32 $out 8 ([uint32]$ProtocolType)
+    Test-PutU32 $out 12 ([uint32]$DataType)
+    Test-PutU32 $out 16 ([uint32]$RequestValue)
+    Test-PutU32 $out 20 ([uint32]$SubValue)
+    Test-PutU32 $out 24 ([uint32]40)
+    Test-PutU32 $out 28 ([uint32]$DataLength)
+    [Array]::Copy($Payload, 0, $out, 48, $Payload.Length)
+    return $out
+}
+function Test-NewAtaSector { param([byte[]]$Attrs)
+    $b = New-Object byte[] 512
+    $b[0] = 0xA2
+    [Array]::Copy($Attrs, 0, $b, 2, $Attrs.Length)
+    $sum = 0
+    foreach ($v in $b) { $sum = ($sum + $v) -band 0xFF }
+    $b[511] = [byte]((256 - $sum) -band 0xFF)
+    return $b
+}
+function Test-NewPredict { param([int]$Predict, [byte[]]$Attrs)
+    $out = New-Object byte[] 516
+    Test-PutU32 $out 0 ([uint32]$Predict)
+    $sector = Test-NewAtaSector -Attrs $Attrs
+    [Array]::Copy($sector, 0, $out, 4, 512)
+    return $out
+}
+'@
+$nativeStorageMock = $nativeBuilders + @'
+function Get-FmpSystemDrive { return 'C:' }
+function Get-Volume { param($ErrorAction) return @([pscustomobject]@{ DriveLetter = 'C'; FileSystemLabel = 'OS'; DriveType = 'Fixed'; HealthStatus = 'Healthy'; OperationalStatus = 'OK'; Size = 250GB; SizeRemaining = 100GB }) }
+function Get-PhysicalDisk {
+    param($ErrorAction)
+    return @(
+        [pscustomobject]@{ DeviceId = '0'; FriendlyName = 'Example NVMe'; MediaType = 'SSD'; BusType = 'NVMe'; HealthStatus = 'Healthy'; SerialNumber = 'SYNTH-NVME'; Size = 256GB },
+        [pscustomobject]@{ DeviceId = '1'; FriendlyName = 'Twin SSD'; MediaType = 'SSD'; BusType = 'SATA'; HealthStatus = 'Healthy'; SerialNumber = 'SYNTH-SATA-A'; Size = 2TB },
+        [pscustomobject]@{ DeviceId = '2'; FriendlyName = 'Twin SSD'; MediaType = 'SSD'; BusType = 'SATA'; HealthStatus = 'Healthy'; SerialNumber = 'SYNTH-SATA-B'; Size = 2TB }
+    )
+}
+function Get-StorageReliabilityCounter { param($PhysicalDisk, $ErrorAction) throw [System.UnauthorizedAccessException]::new('denied') }
+function Get-CimAssociatedInstance { param($InputObject, $Association, $ResultClassName, $OperationTimeoutSec, $ErrorAction) throw [System.UnauthorizedAccessException]::new('denied') }
+function Get-CimInstance {
+    param([string]$ClassName, [string]$Namespace, [string]$Filter, [string[]]$Property, [int]$OperationTimeoutSec, $ErrorAction)
+    if ($ClassName -eq 'Win32_LogicalDisk') { return @([pscustomobject]@{ DeviceID = 'C:'; VolumeName = 'OS'; Size = 250GB; FreeSpace = 100GB }) }
+    if ($ClassName -eq 'MSStorageDriver_FailurePredictStatus') { return @([pscustomobject]@{ InstanceName = 'SYNTH-PNP-B_0'; PredictFailure = $true; Active = $true; Reason = 7 }) }
+    if ($ClassName -eq 'Win32_DiskDrive') { return @([pscustomobject]@{ Index = 2; PNPDeviceID = 'SYNTH-PNP-B'; SerialNumber = 'SYNTH-SATA-B' }) }
+    return @()
+}
+$script:MockDescriptor = @{}
+$script:MockDescriptor['0'] = [ordered]@{ state = 'ok'; bytes = (Test-NewDescriptor -Serial 'SYNTH-NVME' -BusType 17); win32 = 0 }
+$script:MockDescriptor['1'] = [ordered]@{ state = 'access_denied'; bytes = $null; win32 = 5 }
+$script:MockDescriptor['2'] = [ordered]@{ state = 'ok'; bytes = (Test-NewDescriptor -Serial 'SYNTH-SATA-B' -BusType 11); win32 = 0 }
+function Get-FmpSmartNativeDescriptor { param([int]$DiskNumber) return $script:MockDescriptor[[string]$DiskNumber] }
+$healthBytes = Test-NewProtocol -Payload (Test-NewNvmeHealth -Kelvin 311 -Hours ([uint64]8765) -Used 5 -Spare 87) -DataType 2 -RequestValue 2 -DataLength 512
+$identifyBytes = New-Object byte[] (48 + 4096)
+Test-PutU32 $identifyBytes 0 ([uint32]48)
+Test-PutU32 $identifyBytes 4 ([uint32](48 + 4096))
+Test-PutU32 $identifyBytes 8 ([uint32]3)
+Test-PutU32 $identifyBytes 12 ([uint32]1)
+Test-PutU32 $identifyBytes 16 ([uint32]1)
+Test-PutU32 $identifyBytes 24 ([uint32]40)
+Test-PutU32 $identifyBytes 28 ([uint32]4096)
+$identifyBytes[48 + 266] = 0x55; $identifyBytes[48 + 267] = 0x01
+$script:MockNvme = @{}
+$script:MockNvme['0/2'] = [ordered]@{ state = 'ok'; bytes = $healthBytes; win32 = 0 }
+$script:MockNvme['0/1'] = [ordered]@{ state = 'ok'; bytes = $identifyBytes; win32 = 0 }
+function Get-FmpSmartNativeNvmeLog {
+    param([int]$DiskNumber, [int]$PropertyId, [int]$DataType, [int]$RequestValue)
+    $key = [string]$DiskNumber + '/' + [string]$DataType
+    if (-not $script:MockNvme.ContainsKey($key)) { return [ordered]@{ state = 'access_denied'; bytes = $null; win32 = 5 } }
+    return $script:MockNvme[$key]
+}
+$pendingAttrs = New-Object byte[] 12
+$pendingAttrs[0] = 5
+$pendingAttrs[3] = 98
+$pendingAttrs[5] = 8
+$predictBytes = Test-NewPredict -Predict 0 -Attrs $pendingAttrs
+function Get-FmpSmartNativeAtaPredict {
+    param([int]$DiskNumber)
+    if ($DiskNumber -eq 2) { return [ordered]@{ state = 'ok'; bytes = $predictBytes; win32 = 0 } }
+    return [ordered]@{ state = 'access_denied'; bytes = $null; win32 = 5 }
+}
+function Get-FmpSmartNativeAtaLog {
+    param([int]$DiskNumber, [int]$PropertyId, [int]$LogAddress, [int]$SubValue)
+    if ($DiskNumber -ne 2) { return [ordered]@{ state = 'access_denied'; bytes = $null; win32 = 5 } }
+    if ($LogAddress -eq 0xE0) {
+        $sct = New-Object byte[] 512
+        $sct[0] = 0x02; $sct[1] = 0x00; $sct[200] = 41
+        return [ordered]@{ state = 'ok'; bytes = (Test-NewProtocol -Payload $sct -ProtocolType 2 -DataType 2 -RequestValue $LogAddress -DataLength 512); win32 = 0 }
+    }
+    if ($LogAddress -eq 4 -and $SubValue -eq 1) {
+        $stat = New-Object byte[] 512
+        $stat[0] = 0x01; $stat[2] = 1
+        $v = [uint64]8765
+        for ($i = 0; $i -lt 4; $i++) { $stat[16 + $i] = [byte](($v -shr (8 * $i)) -band 0xFF) }
+        $stat[16 + 6] = 0xC0; $stat[16 + 7] = 0xC0
+        return [ordered]@{ state = 'ok'; bytes = (Test-NewProtocol -Payload $stat -ProtocolType 2 -DataType 2 -RequestValue 4 -SubValue 1 -DataLength 512); win32 = 0 }
+    }
+    if ($LogAddress -eq 4 -and $SubValue -eq 7) {
+        $stat = New-Object byte[] 512
+        $stat[0] = 0x01; $stat[2] = 7
+        $stat[8] = 9; $stat[14] = 0xC0; $stat[15] = 0xC0
+        return [ordered]@{ state = 'ok'; bytes = (Test-NewProtocol -Payload $stat -ProtocolType 2 -DataType 2 -RequestValue 4 -SubValue 7 -DataLength 512); win32 = 0 }
+    }
+    return [ordered]@{ state = 'unsupported'; bytes = $null; win32 = 1 }
+}
+'@
+$stNative = Invoke-FmpIsolatedCollector -CollectorFile 'Storage.ps1' -MockScript $nativeStorageMock -InvocationScript 'Get-FmpStorageData'
+Assert-FmpTrue -Name 'Storage native executed without escape' -Condition (-not $stNative.Threw -and $null -eq $stNative.Escape) -Detail ([string]$stNative.Error)
+$pdn = @($stNative.Output.data.physicalDisks)
+Assert-FmpTrue -Name 'NVMe native: verified identity and device readings attributed to device 0' -Condition ($pdn[0].smartNative.state -eq 'ok' -and $pdn[0].smartNative.identity -eq 'verified' -and $pdn[0].smartNative.metrics.temperatureC -eq 38 -and $pdn[0].smartNative.metrics.powerOnHours -eq 8765)
+Assert-FmpTrue -Name 'NVMe native: wear and hours filled from the device when counters were denied' -Condition ($pdn[0].reliability.metricSources.PowerOnHours -eq 'native' -and $pdn[0].reliability.metricSources.Wear -eq 'native')
+Assert-FmpTrue -Name 'Native sub-check passes when at least one device answered' -Condition ((Get-FmpSubCheckState $stNative.Output 'storage.smartNative') -eq 'pass')
+Assert-FmpTrue -Name 'Twin SATA B: SCT temperature, statistics and sector counts from its own device' -Condition ((Get-FmpValue $pdn[2] 'smartNative.state') -eq 'ok' -and (Get-FmpValue $pdn[2] 'smartNative.metrics.temperatureC') -eq 41 -and (Get-FmpValue $pdn[2] 'smartNative.metrics.percentageUsed') -eq 9 -and (Get-FmpValue $pdn[2] 'smartNative.metrics.reallocatedSectors') -eq 8) -Detail (ConvertTo-FmpJsonText -Data (Get-FmpValue $pdn[2] 'smartNative'))
+Assert-FmpTrue -Name 'Twin SATA A keeps its own denied native state (no cross-attribution)' -Condition ((Get-FmpValue $pdn[1] 'smartNative.state') -eq 'access_denied' -and (Get-FmpValue $pdn[1] 'smartNative.identity') -eq 'device-number' -and @((Get-FmpValue $pdn[1] 'smartNative.metrics').Keys).Count -eq 0)
+Assert-FmpTrue -Name 'Native ATA prediction never overrides an existing WMI prediction' -Condition ((Get-FmpValue $pdn[2] 'reliability.predictFailure') -eq $true -and (Get-FmpValue $pdn[2] 'smartNative.predictFailure') -eq $false)
+Assert-FmpTrue -Name 'Storage identifiers used for native matching never leave the collector' -Condition ((ConvertTo-FmpJsonText -Data $stNative.Output) -notmatch 'SYNTH-')
+Assert-FmpTrue -Name 'Native limitation recorded for every-disk failure is absent when devices answered' -Condition (@(Get-FmpValue $stNative.Output 'limits' | Where-Object { (Get-FmpValue $_ 'key') -eq 'native_smart_unavailable' }).Count -eq 0)
 
 # Storage access_denied vs missing cmdlets
 $storageDeniedMock = @'

@@ -117,7 +117,7 @@ Consentimento  →  Coleta somente leitura  →  Análise determinística  →  
 | Eventos | Logs System e Application (Erro e Crítico, últimos 7 dias): eventos críticos recorrentes, concentração de erros, erros de hardware WHEA, desligamentos inesperados, bug checks |
 | Desempenho | Amostras curtas de CPU, memória e memória comprometida. No Modo Completo, há uma janela de observação de CPU, memória, discos e processos |
 | Inicialização | Entradas Run/RunOnce, pastas Inicializar, tarefas agendadas de logon e serviços automáticos, listados e nunca executados |
-| Armazenamento | Espaço livre, estado do disco informado pelo Windows, contadores de confiabilidade e previsão de falha SMART legada quando disponíveis, eventos de erro de armazenamento |
+| Armazenamento | Espaço livre, estado do disco informado pelo Windows, contadores de confiabilidade, leitura nativa consultiva somente leitura do SMART do dispositivo (log de saúde NVMe e SMART ATA quando o driver permite, sem elevação) e previsão de falha SMART legada quando disponíveis, eventos de erro de armazenamento |
 | Avançado (somente Modo Completo) | Dispositivos com código de problema, status do Windows Defender, aplicativos instalados a partir de fontes passivas do registro, indicadores de reinício pendente, recência de hotfixes, eventos de Segurança quando acessíveis |
 | Investigações adaptativas (somente Modo Completo) | Eventos do driver gráfico, uso de GPU e VRAM, relatórios de falha do Windows sem duplicatas, uso de portas TCP, serviços do `svchost`, associação de eventos a discos e confiabilidade do armazenamento quando houver gatilho, autorização e suporte |
 
@@ -322,9 +322,9 @@ terminal e com fixtures não mudaram.
 
 ## Limitações
 
-- **O SMART pode estar indisponível.** Ele pode exigir permissões ou suporte de
-  driver que um usuário comum não tem. SMART indisponível significa "desconhecido",
-  não "saudável".
+- **O SMART pode estar indisponível.** As leituras nativas abrem o dispositivo sem elevação e permanecem somente
+  leitura, mas ainda dependem do driver e da controladora; os contadores do provedor do Windows podem exigir
+  permissões que um usuário comum não tem. SMART indisponível significa "desconhecido", não "saudável".
 - **Alguns coletores exigem permissões que o usuário comum não tem** (por exemplo,
   o log de Segurança). São informados como `access_denied` e reduzem a cobertura e
   a confiança; não reduzem a pontuação.

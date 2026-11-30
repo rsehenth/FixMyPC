@@ -861,18 +861,84 @@ function Get-FmpDiskReliabilityHtml {
         $metricLabel = Get-FmpOptionalText ('report.storage.metric.' + $key)
         if ($null -eq $metricLabel -or $metricLabel -eq '') { continue }
         $metricText = Get-FmpNum -Value $metric.Value -Decimals 0
-        if ($source -in @('counters', 'association')) { $metricText += ' ' + [char]0x00B7 + ' ' + (Get-FmpText ('report.storage.source.' + $source)) }
+        if ($source -in @('counters', 'association', 'native')) { $metricText += ' ' + [char]0x00B7 + ' ' + (Get-FmpText ('report.storage.source.' + $source)) }
         [void]$sb.Append((Get-FmpKvRow $metricLabel $metricText))
     }
+    # Native consultative reads: shown per key only when the device actually
+    # returned it (absent values never render as zero).
+    $sn = Get-FmpValue $Disk 'smartNative'
+    if ($null -ne $sn) {
+        $snState = [string](Get-FmpValue $sn 'state')
+        $snIdentity = [string](Get-FmpValue $sn 'identity')
+        if ($snIdentity -eq '') { $snIdentity = 'unknown' }
+        [void]$sb.Append((Get-FmpKvRow (Get-FmpText 'report.storage.native.block') (Get-FmpText ('report.storage.native.state.' + $snState))))
+        [void]$sb.Append((Get-FmpKvRow (Get-FmpText 'report.storage.native.identityLabel') (Get-FmpText ('report.storage.native.identity.' + $snIdentity))))
+        $snMetrics = Get-FmpValue $sn 'metrics'
+        if ($null -ne $snMetrics) {
+            foreach ($spec in @(
+                @{ key = 'criticalWarning'; label = 'report.storage.metricNative.criticalWarning'; fmt = 'crit' }
+                @{ key = 'temperatureC'; label = 'report.storage.metric.Temperature'; fmt = 'c'; skipWhen = 'Temperature' }
+                @{ key = 'availableSparePct'; label = 'report.storage.metricNative.availableSpare'; fmt = 'pct' }
+                @{ key = 'availableSpareThresholdPct'; label = 'report.storage.metricNative.availableSpareThreshold'; fmt = 'pct' }
+                @{ key = 'percentageUsed'; label = 'report.storage.metricNative.percentageUsed'; fmt = 'pct'; skipWhen = 'Wear' }
+                @{ key = 'powerOnHours'; label = 'report.storage.metric.PowerOnHours'; fmt = 'num'; skipWhen = 'PowerOnHours' }
+                @{ key = 'powerCycles'; label = 'report.storage.metricNative.powerCycles'; fmt = 'num' }
+                @{ key = 'unsafeShutdowns'; label = 'report.storage.metricNative.unsafeShutdowns'; fmt = 'num' }
+                @{ key = 'mediaAndDataIntegrityErrors'; label = 'report.storage.metricNative.mediaErrors'; fmt = 'num' }
+                @{ key = 'errorLogEntries'; label = 'report.storage.metricNative.errorLogEntries'; fmt = 'num' }
+                @{ key = 'dataUnitsReadBytes'; label = 'report.storage.metricNative.dataRead'; fmt = 'bytes' }
+                @{ key = 'dataUnitsWrittenBytes'; label = 'report.storage.metricNative.dataWritten'; fmt = 'bytes' }
+                @{ key = 'warningCompositeTempC'; label = 'report.storage.metricNative.warningTemp'; fmt = 'c' }
+                @{ key = 'criticalCompositeTempC'; label = 'report.storage.metricNative.criticalTemp'; fmt = 'c' }
+                @{ key = 'reallocatedSectors'; label = 'report.storage.metricNative.reallocated'; fmt = 'num' }
+                @{ key = 'currentPendingSectors'; label = 'report.storage.metricNative.pending'; fmt = 'num' }
+                @{ key = 'offlineUncorrectable'; label = 'report.storage.metricNative.uncorrectable'; fmt = 'num' }
+                @{ key = 'udmaCrcErrors'; label = 'report.storage.metricNative.udmaCrc'; fmt = 'num' }
+            )) {
+                $skipPromoted = [string](Get-FmpValue $spec 'skipWhen')
+                if ($skipPromoted -ne '' -and $null -ne (Get-FmpValue $r ('metrics.' + $skipPromoted))) { continue }
+                $snValue = Get-FmpValue $snMetrics ([string](Get-FmpValue $spec 'key'))
+                if ($null -eq $snValue) { continue }
+                $fmt = [string](Get-FmpValue $spec 'fmt')
+                $snText = ''
+                if ($fmt -eq 'crit') {
+                    $snText = if ((ConvertTo-FmpNullableDouble $snValue) -eq 0) { Get-FmpText 'report.storage.native.critNone' } else { ('0x{0:X2}' -f ([int]$snValue)) }
+                }
+                elseif ($fmt -eq 'pct') { $snText = (Get-FmpNum -Value $snValue -Decimals 0) + '%' }
+                elseif ($fmt -eq 'c') { $snText = (Get-FmpNum -Value $snValue -Decimals 0) + ' ' + [char]0x00B0 + 'C' }
+                elseif ($fmt -eq 'bytes') { $snText = Format-FmpBytes -Bytes $snValue -Language $script:FmpLanguage }
+                else { $snText = Get-FmpNum -Value $snValue -Decimals 0 }
+                [void]$sb.Append((Get-FmpKvRow (Get-FmpText ([string](Get-FmpValue $spec 'label'))) $snText))
+            }
+        }
+        foreach ($snLimit in (Get-FmpEntries (Get-FmpValue $sn 'limitations'))) {
+            $limitKey = 'report.storage.limit.' + [string]$snLimit.Key
+            $limitText = Get-FmpOptionalText $limitKey
+            if ($null -eq $limitText -or $limitText -eq '') { $limitText = [string]$snLimit.Value }
+            [void]$sb.Append('<p class="small muted">' + (Get-FmpEsc $limitText) + '</p>')
+        }
+    }
     [void]$sb.Append('</dl><ul class="disk-sources small">')
-    foreach ($source in @('counters', 'association', 'prediction')) {
+    foreach ($source in @('counters', 'association', 'native', 'prediction')) {
         $state = [string](Get-FmpValue $r ('sources.' + $source))
         if ($state -in @('', 'not_collected')) { continue }
         [void]$sb.Append('<li>' + (Get-FmpEsc (Get-FmpText ('report.storage.source.' + $source))) + ' ' + (Get-FmpStatusBadge -State $state) + '</li>')
     }
     [void]$sb.Append('</ul>')
+    foreach ($divergence in @(Get-FmpValue $sn 'divergences')) {
+        $divMetric = Get-FmpOptionalText ('report.storage.metric.' + [string](Get-FmpValue $divergence 'metric'))
+        if ($null -eq $divMetric -or $divMetric -eq '') { $divMetric = [string](Get-FmpValue $divergence 'metric') }
+        $divText = Get-FmpText 'report.storage.divergence' -Vals @(
+            $divMetric,
+            (Get-FmpNum -Value (Get-FmpValue $divergence 'provider') -Decimals 0),
+            (Get-FmpNum -Value (Get-FmpValue $divergence 'native') -Decimals 0)
+        )
+        [void]$sb.Append('<p class="small muted">' + (Get-FmpEsc $divText) + '</p>')
+    }
+    $snAttention = [string](Get-FmpValue $sn 'attention')
     $kind = if ($predictState -eq 'yes') { 'warn' } else { 'neutral' }
-    $note = if ($predictState -eq 'yes') { 'predicted' } else { $coverage }
+    $note = if ($predictState -eq 'yes') { 'predicted' } elseif ($snAttention -eq 'critical') { 'nativeCritical' } elseif ($snAttention -eq 'warning') { 'nativeAttention' } else { $coverage }
+    if ($note -in @('predicted', 'nativeCritical', 'nativeAttention')) { $kind = 'warn' }
     [void]$sb.Append((Get-FmpCalloutHtml -Kind $kind -Text (Get-FmpText ('report.storage.conclusion.' + $note))))
     [void]$sb.Append('</article>')
     return $sb.ToString()
@@ -928,6 +994,10 @@ function Get-FmpStorageSectionHtml {
     }
     else {
         [void]$sb.Append('<p class="small">' + (Get-FmpStatusBadge -State ([string](Get-FmpValue -Data $smart -Path 'status'))) + ' ' + (Get-FmpEsc (Get-FmpText 'report.storage.smart.none')) + '</p>')
+    }
+    $nativeSmart = Get-FmpValue -Data $D -Path 'storage.nativeSmart'
+    if ($null -ne $nativeSmart -and (ConvertTo-FmpNullableDouble (Get-FmpValue $nativeSmart 'devicesRead')) -gt 0) {
+        [void]$sb.Append('<p class="small">' + (Get-FmpEsc (Get-FmpText 'report.storage.native.summary' -Vals @((Get-FmpNum -Value (Get-FmpValue $nativeSmart 'devicesRead') -Decimals 0)))) + '</p>')
     }
     return $sb.ToString()
 }

@@ -63,10 +63,11 @@ $script:FmpSafeUtilityCommands = @{
 
 $script:FmpSourceFiles = @(
     'fixmypc.ps1',
-    'src\common\Common.ps1', 'src\security\ReadOnlyPolicy.ps1', 'src\security\Privacy.ps1',
+    'src\common\Common.ps1', 'src\common\SmartNative.ps1', 'src\security\ReadOnlyPolicy.ps1', 'src\security\Privacy.ps1',
     'src\analysis\Evidence.ps1', 'src\analysis\Rules.ps1', 'src\analysis\HealthScore.ps1',
     'src\collectors\System.ps1', 'src\collectors\Events.ps1', 'src\collectors\Startup.ps1',
-    'src\collectors\Performance.ps1', 'src\collectors\Storage.ps1', 'src\collectors\Advanced.ps1',
+    'src\collectors\Performance.ps1', 'src\collectors\Storage.ps1', 'src\collectors\StorageSmart.ps1',
+    'src\collectors\Advanced.ps1',
     'src\collectors\Observation.ps1', 'src\collectors\Investigations.ps1', 'src\analysis\Diagnosis.ps1',
     'src\analysis\Correlation.ps1', 'src\reports\HtmlRenderer.ps1'
 )
@@ -92,7 +93,13 @@ $script:FmpStaticMembers = @(
     '[System.IO.FileAccess]::Read', '[System.IO.FileAccess]::Write',
     '[System.IO.FileShare]::Read', '[System.IO.FileShare]::None',
     '[System.Text.UTF8Encoding]::new',
-    '[System.Management.Automation.Language.Parser]::ParseFile'
+    '[System.Management.Automation.Language.Parser]::ParseFile',
+    '[BitConverter]::ToUInt16', '[BitConverter]::ToUInt32', '[BitConverter]::ToInt16', '[BitConverter]::ToUInt64',
+    # Native SMART shim surface (src\common\SmartNative.ps1): consultative
+    # queries only; the C# side refuses every other IOCTL code.
+    '[FmpStorage.SmartProbe]::DeviceDescriptor', '[FmpStorage.SmartProbe]::NvmeQuery',
+    '[FmpStorage.SmartProbe]::AtaLogPage', '[FmpStorage.SmartProbe]::AtaPredictFailure',
+    '[FmpStorage.SmartProbe]::LastStatus'
 )
 
 $script:FmpPrivateDaclMembers = @(
@@ -105,10 +112,23 @@ $script:FmpPrivateDaclMembers = @(
 )
 
 $script:FmpInstanceMethods = @(
-    'Add', 'AddDays', 'Append', 'Clear', 'Contains', 'ContainsKey', 'EndsWith', 'FindAll', 'GetBytes',
+    'Add', 'AddDays', 'Append', 'Clear', 'Contains', 'ContainsKey', 'Dispose', 'EndsWith', 'FindAll', 'GetBytes',
     'GetCommandName', 'GetType', 'Remove', 'Replace', 'Sort', 'Split', 'StartsWith', 'Stop', 'Substring',
     'ToArray', 'ToString', 'ToUniversalTime', 'ToXml', 'Trim', 'TrimEnd', 'TrimStart'
 )
+
+# ---------------------------------------------------------------------
+# Native SMART shim pin. The embedded C# in src\common\SmartNative.ps1 is
+# content-pinned: the scanner hashes the here-string on every scan and the
+# loader refuses to compile on any mismatch. Changing the shim is therefore
+# always an explicit, reviewable edit to THIS pin.
+# ---------------------------------------------------------------------
+$script:FmpNativeShimDigest = '7166e821892e8f53aa2c8e1b206bc8901963ef9e8441b0621e0c87ef29663fb7'
+
+function Test-FmpNativeShimDigest {
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Digest)
+    return ($Digest -ceq $script:FmpNativeShimDigest -and $Digest -cmatch '^[0-9a-f]{64}$')
+}
 
 # Defense in depth: banned even if someone later adds them to the
 # allowlist. Repair/clean/elevation/persistence commands live here.
@@ -206,6 +226,21 @@ $script:FmpDataFunctions = @{
     'Get-FmpPerformanceData'           = 'dict'
     'Get-FmpStorageData'               = 'dict'
     'ConvertTo-FmpReliabilityMetrics'  = 'dict'
+    'Get-FmpStorageNativeDeviceData'   = 'dict'
+    'Merge-FmpNativeReliabilityMetrics' = 'dict'
+    'ConvertFrom-FmpNvmeHealthLog'     = 'dict'
+    'ConvertFrom-FmpNvmeIdentifyController' = 'dict'
+    'ConvertFrom-FmpAtaPredictFailure' = 'dict'
+    'ConvertFrom-FmpDeviceDescriptor'  = 'dict'
+    'Get-FmpProtocolLogPayload'        = 'array'
+    'Get-FmpAtaSctTemperature'         = 'scalar'
+    'Get-FmpAtaDeviceStatistic'        = 'scalar'
+    'Get-FmpNativeBusTypeCode'         = 'scalar'
+    'Get-FmpSmartNativeStateFromWin32' = 'string'
+    'Get-FmpSmartNativeDescriptor'     = 'dict'
+    'Get-FmpSmartNativeNvmeLog'        = 'dict'
+    'Get-FmpSmartNativeAtaLog'         = 'dict'
+    'Get-FmpSmartNativeAtaPredict'     = 'dict'
     'Get-FmpAdvancedData'              = 'dict'
     'Get-FmpObservationData'           = 'dict'
     'Get-FmpBootHistory'               = 'dict'
@@ -233,6 +268,14 @@ $script:FmpStaticKindOverrides = @{
     '[System.IO.File]::Open'                      = '?'
     '[System.IO.Directory]::CreateDirectory'      = '?'
     '[System.Management.Automation.Language.Parser]::ParseFile' = '?'
+    '[BitConverter]::ToUInt16'                    = 'scalar'
+    '[BitConverter]::ToUInt32'                    = 'scalar'
+    '[BitConverter]::ToInt16'                     = 'scalar'
+    '[BitConverter]::ToUInt64'                    = 'scalar'
+    '[FmpStorage.SmartProbe]::DeviceDescriptor'   = 'array'
+    '[FmpStorage.SmartProbe]::NvmeQuery'          = 'array'
+    '[FmpStorage.SmartProbe]::AtaLogPage'         = 'array'
+    '[FmpStorage.SmartProbe]::AtaPredictFailure'  = 'array'
 }
 $script:FmpStringMethods = @('ToString', 'ToXml', 'Trim', 'TrimStart', 'TrimEnd', 'Substring', 'GetCommandName')
 $script:FmpArrayMethods = @('Split', 'ToArray', 'GetBytes', 'FindAll')
@@ -1097,6 +1140,22 @@ function Test-FmpScriptCompliance {
     $leaf = Split-Path -Path $Path -Leaf
     $isCli = $Role -eq 'core' -and $leaf -eq 'fixmypc.ps1'
     $isCommon = $Role -eq 'core' -and $leaf -eq 'Common.ps1'
+
+    # ---- Native shim integrity: the embedded C# is content-pinned ----
+    if ($leaf -ceq 'SmartNative.ps1') {
+        $shimLiterals = @($ast.FindAll({ param($a)
+            $a -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $a.Value.Length -ge 1000
+        }, $true))
+        $shimDigestOk = $false
+        if ($shimLiterals.Count -eq 1) {
+            $shimBytes = [System.Text.UTF8Encoding]::new($false).GetBytes($shimLiterals[0].Value)
+            $shimHex = (([System.Security.Cryptography.SHA256]::Create().ComputeHash($shimBytes)) | ForEach-Object { $_.ToString('x2') }) -join ''
+            $shimDigestOk = (Test-FmpNativeShimDigest -Digest $shimHex)
+        }
+        if (-not $shimDigestOk) {
+            Add-FmpViolation -Type 'native_shim_digest_mismatch' -Detail 'Embedded C# shim does not match the SHA-256 pinned in ReadOnlyPolicy.ps1.' -Line 1
+        }
+    }
     $sourceLoads = @()
     if ($isCli) {
         $sourceLoads = @($script:FmpSourceFiles | Where-Object { $_ -ne 'fixmypc.ps1' } |
@@ -1179,6 +1238,28 @@ function Test-FmpScriptCompliance {
             Add-FmpViolation -Type 'hard_banned_command' -Detail $name -Line $line
             continue
         }
+        if ($name -eq 'Add-Type') {
+            # The native SMART shim is the only legitimate Add-Type: confined to
+            # the hash-pinned loader function in SmartNative.ps1, and only with
+            # -TypeDefinition fed from the pinned here-string.
+            $insideShimLoader = $false
+            $owner = $cmd.Parent
+            while ($null -ne $owner) {
+                if ($owner -is [System.Management.Automation.Language.FunctionDefinitionAst]) { break }
+                $owner = $owner.Parent
+            }
+            if ($Role -eq 'core' -and $leaf -ceq 'SmartNative.ps1' -and $null -ne $owner -and $owner.Name -ceq 'Add-FmpSmartNativeType') {
+                $insideShimLoader = $true
+            }
+            $addTypeParams = @()
+            foreach ($element in $cmd.CommandElements) {
+                if ($element -is [System.Management.Automation.Language.CommandParameterAst]) { $addTypeParams += [string]$element.ParameterName }
+            }
+            if (-not $insideShimLoader -or @($addTypeParams | Where-Object { $_ -cnotin @('TypeDefinition') }).Count -gt 0) {
+                Add-FmpViolation -Type 'command_role' -Detail $name -Line $line
+            }
+            continue
+        }
         if ($name -eq 'Read-Host' -and -not $isCli) {
             Add-FmpViolation -Type 'command_role' -Detail $name -Line $line
             continue
@@ -1259,9 +1340,12 @@ function Test-FmpScriptCompliance {
             if ($Role -eq 'test' -and $target -in @('[System.IO.File]::ReadAllText', '[Environment]::NewLine')) { continue }
             if ($Role -eq 'security' -and $target -eq '[System.IO.File]::ReadAllLines') { continue }
             # Report writer (CSP hash of the print script) and Common (consent scope token): pure in-memory hashing only.
-            if (($Role -eq 'writer' -or $isCommon) -and $target -in @('[System.Security.Cryptography.SHA256]::Create', '[Convert]::ToBase64String')) { continue }
+            # The security role hashes the pinned native shim source on every scan, and the shim loader verifies the
+            # same digest before Add-Type (SmartNative.ps1).
+            if (($Role -eq 'writer' -or $isCommon -or $Role -eq 'security' -or $leaf -ceq 'SmartNative.ps1') -and
+                $target -in @('[System.Security.Cryptography.SHA256]::Create', '[Convert]::ToBase64String')) { continue }
         }
-        elseif (($Role -eq 'writer' -or $isCommon) -and $name -eq 'ComputeHash' -and $member -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+        elseif (($Role -eq 'writer' -or $isCommon -or $Role -eq 'security' -or $leaf -ceq 'SmartNative.ps1') -and $name -eq 'ComputeHash' -and $member -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
             $member.Expression.Extent.Text -eq '[System.Security.Cryptography.SHA256]::Create()') { continue }
         elseif ($member -isnot [System.Management.Automation.Language.InvokeMemberExpressionAst] -or $name -in $script:FmpInstanceMethods) {
             if ($member -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $script:FmpGuardedMethodKinds.ContainsKey($name)) {

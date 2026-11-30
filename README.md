@@ -113,7 +113,7 @@ Consent  →  Read-only collection  →  Deterministic analysis  →  HTML + JSO
 | Events | System and Application logs (Error and Critical, last 7 days): recurring critical events, error concentration, WHEA hardware errors, unexpected shutdowns, bug checks |
 | Performance | Short CPU, memory and commit samples. Full mode adds a time-bounded observation of CPU, memory, disks and processes |
 | Startup | Run/RunOnce entries, Startup folders, logon scheduled tasks and automatic services, listed but never executed |
-| Storage | Free space, Windows-reported disk state, device reliability counters and legacy SMART failure prediction when available, storage error events |
+| Storage | Free space, Windows-reported disk state, device reliability counters, consultative read-only device SMART (NVMe health log and ATA SMART where the driver allows it without elevation) and legacy SMART failure prediction when available, storage error events |
 | Advanced (Full mode only) | Devices with problem codes, Windows Defender status, installed apps from passive registry sources, pending-reboot indicators, hotfix recency, Security events when accessible |
 | Adaptive investigations (Full mode only) | GPU driver events, GPU engine and VRAM usage, deduplicated Windows Error Reporting, TCP port usage, services within `svchost`, disk-event mapping and storage reliability when triggered, authorized and supported |
 
@@ -315,8 +315,9 @@ receives.
 
 ## Limitations
 
-- **SMART may be unavailable.** It can need permissions or driver support that a
-  standard user lacks. Unavailable SMART means "unknown", not "healthy".
+- **SMART may be unavailable.** The native reads open the device without elevation and stay read-only, but they still
+  depend on the driver and controller; Windows provider counters can require permissions a standard user lacks.
+  Unavailable SMART means "unknown", not "healthy".
 - **Some collectors need permissions a standard user does not have** (for
   example the Security log). They are reported as `access_denied` and lower
   coverage and confidence; they do not lower the score.

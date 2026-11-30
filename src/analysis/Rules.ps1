@@ -40,6 +40,7 @@ $script:FmpRuleLimitationKeys = @{
     'historical event; current hardware fault not established' = 'lim.historical_hw_event'
     'memory data not collected' = 'lim.memory_not_collected'
     'no SMART predictors exposed' = 'lim.smart_no_predictors'
+    'Native device SMART reading was unavailable or inconclusive for every disk.' = 'lim.native_smart_unavailable'
     'no evaluator registered for this rule' = 'lim.no_evaluator'
     'no hotfix with a date was found' = 'lim.no_dated_hotfix'
     'no offline signature result available' = 'lim.no_offline_signature'
@@ -208,6 +209,19 @@ function Test-FmpRule_storage_disk_health_unhealthy {
             $bad.Add(([string]$name + ' [' + $health + ']'))
         }
         else { $inconclusive = $true }
+    }
+    # Device-reported signals from the native consultative reads. Only
+    # attributed when the descriptor identity was not contradicted; a
+    # mismatched identity withholds metrics at collection time.
+    foreach ($disk in $disks) {
+        $sn = Get-FmpValue $disk 'smartNative'
+        if ($null -eq $sn) { continue }
+        if ((Get-FmpValue $sn 'identity') -eq 'unverified') { continue }
+        $attention = [string](Get-FmpValue $sn 'attention')
+        if ($attention -notin @('warning', 'critical')) { continue }
+        $name = Get-FmpValue $disk 'friendlyName' -Default (Get-FmpValue $disk 'diskRef' -Default 'disk')
+        $bad.Add(([string]$name + ' [device SMART ' + $attention + ']'))
+        if ($attention -eq 'critical') { $unhealthy = $true }
     }
     if ($bad.Count -gt 0) {
         # Only Windows' own 'Unhealthy' verdict is a proven critical failure; 'Warning' stays elevated.

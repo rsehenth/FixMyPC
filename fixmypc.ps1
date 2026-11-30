@@ -87,6 +87,7 @@ try {
         exit 2
     }
     . (Join-Path $script:FmpRoot 'src\common\Common.ps1')
+    . (Join-Path $script:FmpRoot 'src\common\SmartNative.ps1')
     . (Join-Path $script:FmpRoot 'src\security\Privacy.ps1')
     . (Join-Path $script:FmpRoot 'src\analysis\Evidence.ps1')
     . (Join-Path $script:FmpRoot 'src\analysis\Rules.ps1')
@@ -379,6 +380,7 @@ try {
         . (Join-Path $script:FmpRoot 'src\collectors\Startup.ps1')
         . (Join-Path $script:FmpRoot 'src\collectors\Performance.ps1')
         . (Join-Path $script:FmpRoot 'src\collectors\Storage.ps1')
+        . (Join-Path $script:FmpRoot 'src\collectors\StorageSmart.ps1')
         if ($Mode -eq 'full') {
             . (Join-Path $script:FmpRoot 'src\collectors\Advanced.ps1')
             . (Join-Path $script:FmpRoot 'src\collectors\Investigations.ps1')
@@ -418,7 +420,8 @@ try {
         Write-Host ((Get-FmpCliText 'cli.run.module' -Vals @($modPerf.id, $modPerf.status, $modPerf.durationMs)))
 
         $modStorage = Get-FmpStorageData
-        $modStorage['commands'] = Get-FmpCommandInventory -Path (Join-Path $invSrc 'Storage.ps1')
+        $modStorage['commands'] = @((Get-FmpCommandInventory -Path (Join-Path $invSrc 'Storage.ps1')) +
+            (Get-FmpCommandInventory -Path (Join-Path $invSrc 'StorageSmart.ps1')) | Sort-Object -Unique)
         Write-Host ((Get-FmpCliText 'cli.run.module' -Vals @($modStorage.id, $modStorage.status, $modStorage.durationMs)))
 
         if ($full) {
