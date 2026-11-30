@@ -96,10 +96,13 @@ $script:FmpStaticMembers = @(
     '[System.Management.Automation.Language.Parser]::ParseFile',
     '[BitConverter]::ToUInt16', '[BitConverter]::ToUInt32', '[BitConverter]::ToInt16', '[BitConverter]::ToUInt64',
     # Native SMART shim surface (src\common\SmartNative.ps1): consultative
-    # queries only; the C# side refuses every other IOCTL code.
+    # queries only; the C# side refuses every other IOCTL code. The
+    # Build*RequestInput statics are pure request builders (no I/O) used by
+    # the offline layout tests.
     '[FmpStorage.SmartProbe]::DeviceDescriptor', '[FmpStorage.SmartProbe]::NvmeQuery',
     '[FmpStorage.SmartProbe]::AtaLogPage', '[FmpStorage.SmartProbe]::AtaPredictFailure',
-    '[FmpStorage.SmartProbe]::LastStatus'
+    '[FmpStorage.SmartProbe]::LastStatus',
+    '[FmpStorage.SmartProbe]::BuildQueryInput', '[FmpStorage.SmartProbe]::BuildProtocolQueryInput'
 )
 
 $script:FmpPrivateDaclMembers = @(
@@ -123,7 +126,7 @@ $script:FmpInstanceMethods = @(
 # loader refuses to compile on any mismatch. Changing the shim is therefore
 # always an explicit, reviewable edit to THIS pin.
 # ---------------------------------------------------------------------
-$script:FmpNativeShimDigest = '7166e821892e8f53aa2c8e1b206bc8901963ef9e8441b0621e0c87ef29663fb7'
+$script:FmpNativeShimDigest = 'fd68b55fbe69f372a787edb059733600c26a6f6f9192c137863e214609774239'
 
 function Test-FmpNativeShimDigest {
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Digest)
@@ -241,6 +244,8 @@ $script:FmpDataFunctions = @{
     'Get-FmpSmartNativeNvmeLog'        = 'dict'
     'Get-FmpSmartNativeAtaLog'         = 'dict'
     'Get-FmpSmartNativeAtaPredict'     = 'dict'
+    'Set-FmpNativeSourceState'         = 'null'
+    'Get-FmpNativeFailureRank'         = 'scalar'
     'Get-FmpAdvancedData'              = 'dict'
     'Get-FmpObservationData'           = 'dict'
     'Get-FmpBootHistory'               = 'dict'
@@ -276,6 +281,8 @@ $script:FmpStaticKindOverrides = @{
     '[FmpStorage.SmartProbe]::NvmeQuery'          = 'array'
     '[FmpStorage.SmartProbe]::AtaLogPage'         = 'array'
     '[FmpStorage.SmartProbe]::AtaPredictFailure'  = 'array'
+    '[FmpStorage.SmartProbe]::BuildQueryInput'         = 'array'
+    '[FmpStorage.SmartProbe]::BuildProtocolQueryInput' = 'array'
 }
 $script:FmpStringMethods = @('ToString', 'ToXml', 'Trim', 'TrimStart', 'TrimEnd', 'Substring', 'GetCommandName')
 $script:FmpArrayMethods = @('Split', 'ToArray', 'GetBytes', 'FindAll')

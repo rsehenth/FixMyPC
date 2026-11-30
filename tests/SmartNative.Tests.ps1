@@ -479,6 +479,96 @@ finally {
 }
 
 # ---------------------------------------------------------------------
+Start-FmpSuite 'SN-10. Compiled shim: request layout (offset 8, sizes, no overlap)'
+# ---------------------------------------------------------------------
+
+# Compiles the hash-pinned shim (pure builders, no device I/O) and checks the
+# wire layout against STORAGE_PROPERTY_QUERY / STORAGE_PROTOCOL_SPECIFIC_DATA.
+Add-FmpSmartNativeType
+
+$nvmeInput = [FmpStorage.SmartProbe]::BuildProtocolQueryInput(50, 3, 2, 2, 0, 512)
+Assert-FmpEqual -Name 'protocol input is 8 + 40 bytes (48), not 52' -Expected 48 -Actual $nvmeInput.Length
+Assert-FmpEqual -Name 'PropertyId at offset 0' -Expected 50 -Actual ([BitConverter]::ToUInt32($nvmeInput, 0))
+Assert-FmpEqual -Name 'QueryType standard (0) at offset 4' -Expected 0 -Actual ([BitConverter]::ToUInt32($nvmeInput, 4))
+Assert-FmpEqual -Name 'ProtocolType NVMe at offset 8 (AdditionalParameters start)' -Expected 3 -Actual ([BitConverter]::ToUInt32($nvmeInput, 8))
+Assert-FmpEqual -Name 'DataType log page at offset 12' -Expected 2 -Actual ([BitConverter]::ToUInt32($nvmeInput, 12))
+Assert-FmpEqual -Name 'log identifier 02h at offset 16' -Expected 2 -Actual ([BitConverter]::ToUInt32($nvmeInput, 16))
+Assert-FmpEqual -Name 'request subvalue 0 at offset 20' -Expected 0 -Actual ([BitConverter]::ToUInt32($nvmeInput, 20))
+Assert-FmpEqual -Name 'ProtocolDataOffset 40 at offset 24' -Expected 40 -Actual ([BitConverter]::ToUInt32($nvmeInput, 24))
+Assert-FmpEqual -Name 'ProtocolDataLength 512 at offset 28' -Expected 512 -Actual ([BitConverter]::ToUInt32($nvmeInput, 28))
+$tailZero = $true
+for ($i = 32; $i -lt 48; $i++) { if ($nvmeInput[$i] -ne 0) { $tailZero = $false } }
+Assert-FmpTrue -Name 'reserved tail stays zero (no field overlap)' -Condition $tailZero
+
+$ataInput = [FmpStorage.SmartProbe]::BuildProtocolQueryInput(50, 2, 2, 0xE0, 0, 512)
+Assert-FmpEqual -Name 'ProtocolType ATA at offset 8' -Expected 2 -Actual ([BitConverter]::ToUInt32($ataInput, 8))
+Assert-FmpEqual -Name 'ATA log address E0h at offset 16' -Expected 0xE0 -Actual ([BitConverter]::ToUInt32($ataInput, 16))
+
+$identifyInput = [FmpStorage.SmartProbe]::BuildProtocolQueryInput(49, 3, 1, 1, 0, 4096)
+Assert-FmpEqual -Name 'identify request length is 48 + 4096 output contract (input stays 48)' -Expected 48 -Actual $identifyInput.Length
+Assert-FmpEqual -Name 'identify DataType at offset 12' -Expected 1 -Actual ([BitConverter]::ToUInt32($identifyInput, 12))
+Assert-FmpEqual -Name 'identify CNS 1 at offset 16' -Expected 1 -Actual ([BitConverter]::ToUInt32($identifyInput, 16))
+Assert-FmpEqual -Name 'identify data length 4096 at offset 28' -Expected 4096 -Actual ([BitConverter]::ToUInt32($identifyInput, 28))
+
+$stdInput = [FmpStorage.SmartProbe]::BuildQueryInput(0, $null)
+Assert-FmpEqual -Name 'standard query input keeps the working 12-byte form' -Expected 12 -Actual $stdInput.Length
+Assert-FmpEqual -Name 'standard query PropertyId at offset 0' -Expected 0 -Actual ([BitConverter]::ToUInt32($stdInput, 0))
+$stdSum = 0
+foreach ($b in $stdInput) { $stdSum += $b }
+Assert-FmpEqual -Name 'standard query input is fully zeroed beyond PropertyId (no overlap)' -Expected 0 -Actual $stdSum
+
+# ---------------------------------------------------------------------
+Start-FmpSuite 'SN-11. Win32 state mapping and failure propagation'
+# ---------------------------------------------------------------------
+
+Assert-FmpEqual -Name 'win32 0 maps to ok' -Expected 'ok' -Actual (Get-FmpSmartNativeStateFromWin32 -Code 0)
+Assert-FmpEqual -Name 'win32 5 maps to access_denied' -Expected 'access_denied' -Actual (Get-FmpSmartNativeStateFromWin32 -Code 5)
+Assert-FmpEqual -Name 'win32 1314 maps to access_denied' -Expected 'access_denied' -Actual (Get-FmpSmartNativeStateFromWin32 -Code 1314)
+Assert-FmpEqual -Name 'win32 87 maps to invalid_parameter' -Expected 'invalid_parameter' -Actual (Get-FmpSmartNativeStateFromWin32 -Code 87)
+Assert-FmpEqual -Name 'win32 258 maps to timeout' -Expected 'timeout' -Actual (Get-FmpSmartNativeStateFromWin32 -Code 258)
+Assert-FmpEqual -Name 'win32 122 maps to no_data' -Expected 'no_data' -Actual (Get-FmpSmartNativeStateFromWin32 -Code 122)
+Assert-FmpEqual -Name 'win32 1 maps to unsupported' -Expected 'unsupported' -Actual (Get-FmpSmartNativeStateFromWin32 -Code 1)
+Assert-FmpEqual -Name 'win32 9999 maps to error' -Expected 'error' -Actual (Get-FmpSmartNativeStateFromWin32 -Code 9999)
+
+# Propagation: every protocol source refused with 87 -> per-source state and
+# win32 recorded, aggregate state and code surface the driver rejection.
+$script:ProbeDescriptor = New-TestProbeResult -Bytes (New-TestDeviceDescriptor -Serial 'MP600XT' -BusType 17)
+$script:ProbeNvme = @{}
+$script:ProbeIdentify = $null
+$script:ProbeAtaPredict = New-TestProbeResult -State 'invalid_parameter' -Win32 87
+$script:ProbeAtaLog = New-TestProbeResult -State 'invalid_parameter' -Win32 87
+function Get-FmpSmartNativeDescriptor { param([int]$DiskNumber) return $script:ProbeDescriptor }
+function Get-FmpSmartNativeNvmeLog {
+    param([int]$DiskNumber, [int]$PropertyId, [int]$DataType, [int]$RequestValue)
+    return (New-TestProbeResult -State 'invalid_parameter' -Win32 87)
+}
+function Get-FmpSmartNativeAtaLog { param([int]$DiskNumber, [int]$PropertyId, [int]$LogAddress, [int]$SubValue) return $script:ProbeAtaLog }
+function Get-FmpSmartNativeAtaPredict { param([int]$DiskNumber) return $script:ProbeAtaPredict }
+
+$native87 = Get-FmpStorageNativeDeviceData -DiskNumber 3 -BusType 'NVMe' -ExpectedSerialClean 'MP600XT' -ExpectedBusTypeCode 17
+Assert-FmpEqual -Name 'NVMe 87 propagates as the aggregate state' -Expected 'invalid_parameter' -Actual (Get-FmpValue $native87 'state')
+Assert-FmpEqual -Name 'NVMe 87 surfaces as the aggregate win32 code' -Expected 87 -Actual (Get-FmpValue $native87 'win32')
+Assert-FmpEqual -Name 'nvmeHealthLog state recorded per source' -Expected 'invalid_parameter' -Actual (Get-FmpValue $native87 'sources.nvmeHealthLog')
+Assert-FmpEqual -Name 'nvmeHealthLog win32 recorded per source' -Expected 87 -Actual (Get-FmpValue $native87 'sourceWin32.nvmeHealthLog')
+
+# The ATA scenario must not inherit the NVMe descriptor from the previous
+# scenario: a SATA disk with no serial falls back to device-number identity.
+$script:ProbeDescriptor = New-TestProbeResult -Bytes (New-TestDeviceDescriptor -Serial '' -BusType 11)
+$native87ata = Get-FmpStorageNativeDeviceData -DiskNumber 1 -BusType 'SATA' -ExpectedSerialClean '' -ExpectedBusTypeCode 11
+Assert-FmpEqual -Name 'ATA 87 propagates as the aggregate state' -Expected 'invalid_parameter' -Actual (Get-FmpValue $native87ata 'state')
+Assert-FmpEqual -Name 'ATA stats refusal recorded per source' -Expected 'invalid_parameter' -Actual (Get-FmpValue $native87ata 'sources.ataStatsWear')
+Assert-FmpEqual -Name 'ATA predict refusal recorded per source with its own code' -Expected 87 -Actual (Get-FmpValue $native87ata 'sourceWin32.ataPredictFailure')
+Assert-FmpEqual -Name 'no metric is manufactured from a refused source' -Expected 0 -Actual (@((Get-FmpValue $native87ata 'metrics').Keys).Count)
+
+$nativeTimeout = New-TestProbeResult -State 'timeout' -Win32 258
+$script:ProbeDescriptor = New-TestProbeResult -Bytes (New-TestDeviceDescriptor -Serial 'HDD' -BusType 11)
+$script:ProbeAtaPredict = $nativeTimeout
+$script:ProbeAtaLog = $nativeTimeout
+$nativeTimeoutData = Get-FmpStorageNativeDeviceData -DiskNumber 2 -BusType 'SATA' -ExpectedSerialClean 'HDD' -ExpectedBusTypeCode 11
+Assert-FmpEqual -Name 'timeout ranks above lower-priority failures' -Expected 'timeout' -Actual (Get-FmpValue $nativeTimeoutData 'state')
+Assert-FmpEqual -Name 'timeout win32 surfaces' -Expected 258 -Actual (Get-FmpValue $nativeTimeoutData 'win32')
+
+# ---------------------------------------------------------------------
 Write-Host ''
 Write-Host ('SmartNative: ' + $script:PassCount + ' passed, ' + $script:FailCount + ' failed')
 if ($script:FailCount -gt 0) {

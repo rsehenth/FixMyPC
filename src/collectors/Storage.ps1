@@ -393,8 +393,8 @@ function Get-FmpStorageData {
         if ($nativeStates.Count -gt 0) {
             if ($nativeOkCount -gt 0) { $nativeSubState = 'pass' }
             elseif ($nativeStates -contains 'access_denied') { $nativeSubState = 'access_denied' }
-            elseif ($nativeStates -contains 'error') { $nativeSubState = 'error' }
-            elseif ($nativeStates -contains 'unsupported') { $nativeSubState = 'unsupported' }
+            elseif ($nativeStates -ccontains 'timeout' -or $nativeStates -ccontains 'invalid_parameter' -or $nativeStates -ccontains 'error') { $nativeSubState = 'error' }
+            elseif ($nativeStates -ccontains 'unsupported' -or $nativeStates -ccontains 'no_data') { $nativeSubState = 'unsupported' }
             else { $nativeSubState = 'unknown' }
         }
         Add-FmpSubCheck -Ctx $ctx -Id 'storage.smartNative' -State $nativeSubState -Detail @{ devicesRead = $nativeOkCount }

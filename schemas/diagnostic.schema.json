@@ -244,6 +244,7 @@
                   "propertyId": { "type": ["integer", "null"] },
                   "win32": { "type": ["integer", "null"] },
                   "sources": { "type": "object", "additionalProperties": { "type": "string" } },
+                  "sourceWin32": { "type": "object", "additionalProperties": { "type": "integer" } },
                   "metrics": { "type": "object" },
                   "metricSources": { "type": "object", "additionalProperties": { "enum": ["native-nvme", "native-ata-predict", "native-ata-sct", "native-ata-stats"] } },
                   "divergences": { "type": "array", "items": { "type": "object", "additionalProperties": true } },

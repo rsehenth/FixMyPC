@@ -125,16 +125,35 @@ namespace FmpStorage
             return Invoke(diskNumber, IoctlStoragePredictFailure, null, 4, 516);
         }
 
+        // Pure request builders, exposed for offline layout tests. They touch
+        // no device: the same construction feeds the real query methods.
+        public static byte[] BuildQueryInput(int propertyId, byte[] additional)
+        {
+            return BuildPropertyQuery(propertyId, additional);
+        }
+
+        public static byte[] BuildProtocolQueryInput(int propertyId, uint protocolType, uint dataType,
+            uint requestValue, uint requestSubValue, uint dataLength)
+        {
+            return BuildPropertyQuery(propertyId, BuildProtocolBlock(protocolType, dataType, requestValue, requestSubValue, dataLength));
+        }
+
         private static byte[] BuildPropertyQuery(int propertyId, byte[] additional)
         {
-            // sizeof(STORAGE_PROPERTY_QUERY) is 12 on Windows (the declared
-            // AdditionalParameters[1] plus alignment); drivers reject shorter
-            // input with ERROR_BAD_LENGTH (24).
+            // STORAGE_PROPERTY_QUERY layout: PropertyId (0..4), QueryType (4..8)
+            // and the AdditionalParameters overlay, which STARTS at offset 8
+            // (the declared [1] array only pads the struct size to 12 bytes).
+            // Protocol queries therefore carry their 40-byte
+            // STORAGE_PROTOCOL_SPECIFIC_DATA at offset 8 and total 48 bytes
+            // (8 + 40); standard queries keep the 12-byte form that drivers
+            // already accept. Placing the block at offset 12 makes drivers
+            // read ProtocolType as 0 (unknown) and fail with
+            // ERROR_INVALID_PARAMETER (87).
             int extra = additional == null ? 0 : additional.Length;
-            byte[] input = new byte[12 + extra];
+            byte[] input = new byte[(additional == null ? 12 : 8) + extra];
             WriteUInt32(input, 0, (uint)propertyId); // StorageDeviceProperty or a protocol property id
             // QueryType stays 0 (PropertyStandardQuery).
-            if (additional != null) { Array.Copy(additional, 0, input, 12, extra); }
+            if (additional != null) { Array.Copy(additional, 0, input, 8, extra); }
             return input;
         }
 
@@ -249,11 +268,16 @@ function Add-FmpSmartNativeType {
 }
 
 function Get-FmpSmartNativeStateFromWin32 {
-    # Maps a Win32 error from the probe layer to a per-source state.
+    # Maps a Win32 error from the probe layer to a per-source state. The
+    # distinction matters for diagnosis: denied vs unsupported vs a request
+    # the driver refused vs a query that never completed vs a short answer.
     param([Parameter(Mandatory)][int]$Code)
     if ($Code -eq 0) { return 'ok' }
     if ($Code -in @(5, 1314)) { return 'access_denied' }
-    if ($Code -in @(1, 50, 121, 122)) { return 'unsupported' }
+    if ($Code -eq 87) { return 'invalid_parameter' }
+    if ($Code -eq 258) { return 'timeout' }
+    if ($Code -eq 122) { return 'no_data' }
+    if ($Code -in @(1, 50, 121)) { return 'unsupported' }
     return 'error'
 }
 

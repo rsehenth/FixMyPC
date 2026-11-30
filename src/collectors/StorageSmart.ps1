@@ -234,6 +234,39 @@ function Get-FmpNativeBusTypeCode {
     return [int]$map[$clean]
 }
 
+function Set-FmpNativeSourceState {
+    # Records one probe source's state and (when the probe reported a code)
+    # its Win32 error, so every failure is attributable and distinguishable.
+    param(
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Out,
+        [Parameter(Mandatory)][string]$Name,
+        [AllowEmptyString()][string]$State,
+        [Nullable[int]]$Win32Code = $null
+    )
+    if ([string]::IsNullOrEmpty($State) -and $null -eq $Win32Code) { return }
+    if (-not $Out.Contains('sources') -or $null -eq $Out['sources']) { return }
+    if (-not [string]::IsNullOrEmpty($State)) { $Out['sources'][$Name] = $State }
+    if ($null -ne $Win32Code) {
+        if (-not $Out.Contains('sourceWin32') -or $null -eq $Out['sourceWin32']) { $Out['sourceWin32'] = [ordered]@{} }
+        $Out['sourceWin32'][$Name] = $Win32Code
+    }
+}
+
+function Get-FmpNativeFailureRank {
+    # Report priority of a failure state (lower = reported first). no_data is
+    # the least alarming: the device answered but exposed no usable value.
+    param([AllowEmptyString()][string]$State)
+    switch ($State) {
+        'access_denied' { return 0 }
+        'timeout' { return 1 }
+        'invalid_parameter' { return 2 }
+        'error' { return 3 }
+        'unsupported' { return 4 }
+        'no_data' { return 5 }
+    }
+    return -1
+}
+
 function Get-FmpStorageNativeDeviceData {
     # One physical disk's native SMART attempt: identity verification from
     # the device descriptor, then the consultative reads for the bus.
@@ -246,7 +279,7 @@ function Get-FmpStorageNativeDeviceData {
     )
     $out = [ordered]@{
         state = 'not_attempted'; identity = ''; propertyId = $null; win32 = $null
-        sources = [ordered]@{}; metrics = [ordered]@{}; metricSources = [ordered]@{}
+        sources = [ordered]@{}; sourceWin32 = [ordered]@{}; metrics = [ordered]@{}; metricSources = [ordered]@{}
         predictFailure = $null; attention = ''; limitations = [ordered]@{}
     }
     $busCode = Get-FmpNativeBusTypeCode -BusType $BusType
@@ -316,6 +349,7 @@ function Get-FmpStorageNativeDeviceData {
             $health = ConvertFrom-FmpNvmeHealthLog -Response (Get-FmpValue $probe 'bytes')
             if ($null -eq $health) {
                 $healthState = 'unsupported'
+                $healthWin32 = 0
                 continue
             }
             $out['propertyId'] = $property
@@ -325,78 +359,88 @@ function Get-FmpStorageNativeDeviceData {
             }
             break
         }
-        $out['sources']['nvmeHealthLog'] = $healthState
-        if ($healthState -ne 'ok' -and $healthWin32 -ne 0) { $out['win32'] = $healthWin32 }
+        Set-FmpNativeSourceState -Out $out -Name 'nvmeHealthLog' -State $healthState -Win32Code $healthWin32
         if ($healthState -eq 'ok') {
             $identifyProbe = Get-FmpSmartNativeNvmeLog -DiskNumber $DiskNumber -PropertyId ([int](Get-FmpValue $out 'propertyId')) -DataType 1 -RequestValue 1
-            if ((Get-FmpValue $identifyProbe 'state') -eq 'ok') {
+            $identifyState = Get-FmpValue $identifyProbe 'state'
+            if ($identifyState -eq 'ok') {
                 $identify = ConvertFrom-FmpNvmeIdentifyController -Response (Get-FmpValue $identifyProbe 'bytes')
-                if ($null -ne $identify) {
+                if ($null -eq $identify) { $identifyState = 'no_data' }
+                else {
                     foreach ($entry in (Get-FmpEntries $identify)) {
                         $out['metrics'][$entry.Key] = $entry.Value
                         $out['metricSources'][$entry.Key] = 'native-nvme'
                     }
                 }
             }
+            Set-FmpNativeSourceState -Out $out -Name 'nvmeIdentify' -State $identifyState -Win32Code (Get-FmpValue $identifyProbe 'win32')
         }
     }
     elseif ($routeBus -in @(1, 2, 3, 7, 10, 11)) {
         $predictProbe = Get-FmpSmartNativeAtaPredict -DiskNumber $DiskNumber
-        $out['sources']['ataPredictFailure'] = Get-FmpValue $predictProbe 'state'
-        if ((Get-FmpValue $out 'sources.ataPredictFailure') -eq 'ok') {
+        $predictState = Get-FmpValue $predictProbe 'state'
+        if ($predictState -eq 'ok') {
             $predict = ConvertFrom-FmpAtaPredictFailure -Response (Get-FmpValue $predictProbe 'bytes')
             if ($null -ne $predict) {
                 $out['predictFailure'] = [bool](Get-FmpValue $predict 'predictFailure')
-                $out['sources']['ataPredictFailure'] = 'ok'
                 foreach ($entry in (Get-FmpEntries $predict)) {
                     if ($entry.Key -eq 'predictFailure') { continue }
                     $out['metrics'][$entry.Key] = $entry.Value
                     $out['metricSources'][$entry.Key] = 'native-ata-predict'
                 }
             }
-            else { $out['sources']['ataPredictFailure'] = 'unsupported' }
+            else { $predictState = 'no_data' }
         }
-        elseif ((Get-FmpValue $out 'sources.ataPredictFailure') -ne 'unsupported') {
-            $out['win32'] = Get-FmpValue $predictProbe 'win32'
-        }
+        Set-FmpNativeSourceState -Out $out -Name 'ataPredictFailure' -State $predictState -Win32Code (Get-FmpValue $predictProbe 'win32')
         $sctProbe = Get-FmpSmartNativeAtaLog -DiskNumber $DiskNumber -PropertyId 50 -LogAddress 0xE0 -SubValue 0
-        $out['sources']['ataSctStatus'] = Get-FmpValue $sctProbe 'state'
+        $sctState = Get-FmpValue $sctProbe 'state'
         $sctTemp = $null
-        if ((Get-FmpValue $sctProbe 'state') -eq 'ok') {
+        if ($sctState -eq 'ok') {
             $sctTemp = Get-FmpAtaSctTemperature -Response (Get-FmpValue $sctProbe 'bytes')
             if ($null -ne $sctTemp) {
                 $out['metrics']['temperatureC'] = $sctTemp
                 $out['metricSources']['temperatureC'] = 'native-ata-sct'
             }
-            else { $out['sources']['ataSctStatus'] = 'unsupported' }
+            else { $sctState = 'no_data' }
         }
+        Set-FmpNativeSourceState -Out $out -Name 'ataSctStatus' -State $sctState -Win32Code (Get-FmpValue $sctProbe 'win32')
         $hoursProbe = Get-FmpSmartNativeAtaLog -DiskNumber $DiskNumber -PropertyId 50 -LogAddress 4 -SubValue 1
-        if ((Get-FmpValue $hoursProbe 'state') -eq 'ok') {
+        $hoursState = Get-FmpValue $hoursProbe 'state'
+        if ($hoursState -eq 'ok') {
             $hours = Get-FmpAtaDeviceStatistic -Response (Get-FmpValue $hoursProbe 'bytes') -LogAddress 4 -SubPage 1 -Offset 16 -Width 4
             if ($null -ne $hours) {
                 $out['metrics']['powerOnHours'] = $hours
                 $out['metricSources']['powerOnHours'] = 'native-ata-stats'
             }
+            else { $hoursState = 'no_data' }
         }
+        Set-FmpNativeSourceState -Out $out -Name 'ataStatsHours' -State $hoursState -Win32Code (Get-FmpValue $hoursProbe 'win32')
         $tempStat = $sctTemp
+        $tempStatProbe = Get-FmpSmartNativeAtaLog -DiskNumber $DiskNumber -PropertyId 50 -LogAddress 4 -SubValue 5
         if ($null -eq $tempStat) {
-            $tempStatProbe = Get-FmpSmartNativeAtaLog -DiskNumber $DiskNumber -PropertyId 50 -LogAddress 4 -SubValue 5
-            if ((Get-FmpValue $tempStatProbe 'state') -eq 'ok') {
+            $tempStatProbeState = Get-FmpValue $tempStatProbe 'state'
+            if ($tempStatProbeState -eq 'ok') {
                 $tempStat = Get-FmpAtaDeviceStatistic -Response (Get-FmpValue $tempStatProbe 'bytes') -LogAddress 4 -SubPage 5 -Offset 8 -Width 1
                 if ($null -ne $tempStat -and $tempStat -ge -40 -and $tempStat -le 125) {
                     $out['metrics']['temperatureC'] = $tempStat
                     $out['metricSources']['temperatureC'] = 'native-ata-stats'
                 }
+                else { $tempStatProbeState = 'no_data' }
             }
+            Set-FmpNativeSourceState -Out $out -Name 'ataStatsTemperature' -State $tempStatProbeState -Win32Code (Get-FmpValue $tempStatProbe 'win32')
         }
+        else { Set-FmpNativeSourceState -Out $out -Name 'ataStatsTemperature' -State 'not_collected' }
         $wearProbe = Get-FmpSmartNativeAtaLog -DiskNumber $DiskNumber -PropertyId 50 -LogAddress 4 -SubValue 7
-        if ((Get-FmpValue $wearProbe 'state') -eq 'ok') {
+        $wearState = Get-FmpValue $wearProbe 'state'
+        if ($wearState -eq 'ok') {
             $wear = Get-FmpAtaDeviceStatistic -Response (Get-FmpValue $wearProbe 'bytes') -LogAddress 4 -SubPage 7 -Offset 8 -Width 1
             if ($null -ne $wear -and $wear -ge 0 -and $wear -le 100) {
                 $out['metrics']['percentageUsed'] = $wear
                 $out['metricSources']['percentageUsed'] = 'native-ata-stats'
             }
+            else { $wearState = 'no_data' }
         }
+        Set-FmpNativeSourceState -Out $out -Name 'ataStatsWear' -State $wearState -Win32Code (Get-FmpValue $wearProbe 'win32')
     }
     else {
         $out['state'] = 'unsupported'
@@ -408,17 +452,24 @@ function Get-FmpStorageNativeDeviceData {
     # ---- Aggregate state + conservative attention signal ----
     $okCount = 0
     $worst = ''
+    $worstRank = 99
+    $worstKey = ''
     foreach ($entry in (Get-FmpEntries (Get-FmpValue $out 'sources'))) {
         if ([string](Get-FmpValue $entry 'Key') -ceq 'descriptor') { continue }
         $state = [string](Get-FmpValue $entry 'Value')
         if ($state -eq 'ok') { $okCount++ ; continue }
-        if ($state -in @('not_collected')) { continue }
-        if ($worst -eq '' -or $state -eq 'access_denied' -or ($worst -eq 'unsupported' -and $state -eq 'error')) { $worst = $state }
+        if ($state -in @('not_collected', '')) { continue }
+        $rank = Get-FmpNativeFailureRank -State $state
+        if ($rank -ge 0 -and $rank -lt $worstRank) { $worstRank = $rank; $worst = $state; $worstKey = [string](Get-FmpValue $entry 'Key') }
     }
     if ($okCount -gt 0) {
         if (@((Get-FmpValue $out 'metrics').Keys).Count -gt 0) { $out['state'] = 'ok' } else { $out['state'] = 'partial' }
     }
-    elseif ($worst -ne '') { $out['state'] = $worst }
+    elseif ($worst -ne '') {
+        $out['state'] = $worst
+        $worstWin32 = Get-FmpValue (Get-FmpValue $out 'sourceWin32') $worstKey
+        if ($null -ne $worstWin32) { $out['win32'] = $worstWin32 }
+    }
     else { $out['state'] = 'unsupported' }
 
     $attention = ''
