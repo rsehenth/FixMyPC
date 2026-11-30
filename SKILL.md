@@ -5,7 +5,7 @@ argument-hint: "[audit]"
 license: MIT
 metadata:
   version: "0.2.1-preview"
-  diagnosis: "2.0 (development complete; approved for supervised personal use, with caveats; source code public under MIT; no packaged public release yet)"
+  diagnosis: "0.2.1-preview (source distribution under MIT; preview with compatibility and validation limitations)"
 ---
 
 # FIX MY PC: PC Diagnostic & Audit Skill

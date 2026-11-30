@@ -295,6 +295,21 @@ privilégios de administrador: sem eles o relatório informa "não verificado" e
 
 ## Uso como skill de agente
 
+### Instalar a skill a partir do código-fonte
+
+Após a publicação de `v0.2.1-preview`, escolha um destino no PowerShell:
+
+```powershell
+# Codex (usuário)
+git clone --branch v0.2.1-preview https://github.com/rsehenth/FixMyPC.git "$HOME/.agents/skills/fixmypc"
+# Claude Code (usuário; alternativamente <projeto>/.claude/skills/fixmypc)
+git clone --branch v0.2.1-preview https://github.com/rsehenth/FixMyPC.git "$HOME/.claude/skills/fixmypc"
+```
+
+Crie o diretório pai se necessário. O destino escolhido não pode existir. Reinicie o agente se necessário e invoque `$fixmypc audit` no Codex ou `/fixmypc audit` no Claude Code. Iniciar a skill não autoriza uma auditoria.
+
+Para atualizar, execute `git status` no diretório da skill instalada. Preserve ou faça backup de alterações locais; não as sobrescreva. Em um clone Git limpo, busque e selecione a tag: `git fetch origin tag v0.2.1-preview` e depois `git checkout --detach v0.2.1-preview`. Se a instalação não for um clone Git, instale em outro diretório e compare ou faça backup das alterações antes de substituir arquivos.
+
 O [`SKILL.md`](SKILL.md) transforma este repositório em uma skill do padrão
 [Agent Skills](https://agentskills.io) (adaptadores compatíveis com Claude Code e
 Codex: [`adapters/claude/README.md`](adapters/claude/README.md),

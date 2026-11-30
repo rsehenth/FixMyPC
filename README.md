@@ -281,6 +281,21 @@ report says "not verified" and the tool does not elevate.
 
 ## Using it as an agent skill
 
+### Install the skill from source
+
+After `v0.2.1-preview` is published, in PowerShell choose one destination:
+
+```powershell
+# Codex (user scope)
+git clone --branch v0.2.1-preview https://github.com/rsehenth/FixMyPC.git "$HOME/.agents/skills/fixmypc"
+# Claude Code (user scope; alternatively use <project>/.claude/skills/fixmypc)
+git clone --branch v0.2.1-preview https://github.com/rsehenth/FixMyPC.git "$HOME/.claude/skills/fixmypc"
+```
+
+Create the parent directory if needed. Each destination must not already exist. Restart the agent if needed, then use `$fixmypc audit` in Codex or `/fixmypc audit` in Claude Code. Starting the skill is not authorization for an audit.
+
+To update, first check `git status` in the installed skill directory. Preserve or back up any local changes; do not overwrite them. For a clean Git clone, fetch the desired release tag and check it out explicitly: `git fetch origin tag v0.2.1-preview` then `git checkout --detach v0.2.1-preview`. For a non-Git installation, install into a new directory and compare or back up your changes before replacing anything.
+
 [`SKILL.md`](SKILL.md) turns this repository into an
 [Agent Skills](https://agentskills.io) skill (Claude Code and Codex-compatible
 adapters: [`adapters/claude/README.md`](adapters/claude/README.md),
