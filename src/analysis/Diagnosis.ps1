@@ -313,15 +313,55 @@ function Get-FmpDiagStorageHistoryQuestions {
     }
     Write-Output (New-FmpDiagQuestion -Id 'storage_errors' -Area 'storage_history' -Answer $evAns -Confidence 'medium' -Source 'events.System' -Window 'history' -Values $evVals -Limitations @('diag.lim.history_not_current') -Alternatives @('diag.alt.cable_or_removable'))
 
+    # Native consultative SMART coverage. A device counts only when it
+    # returned data and the descriptor identity was not contradicted. The
+    # legacy WMI/ATA boolean predictor is tracked separately, so a valid
+    # NVMe health log stands on its own: the absence of an ATA predictor
+    # on NVMe does not invalidate the health indicators that were read.
+    $nativeTotal = 0
+    $nativeRead = 0
+    $nativeNvme = 0
+    foreach ($disk in @(Get-FmpValue $D 'storage.physicalDisks')) {
+        if ($null -eq $disk) { continue }
+        $nativeTotal++
+        $sn = Get-FmpValue $disk 'smartNative'
+        if ($null -eq $sn) { continue }
+        if ((Get-FmpValue $sn 'identity') -eq 'unverified') { continue }
+        if ((Get-FmpValue $sn 'state') -notin @('ok', 'partial')) { continue }
+        $nativeRead++
+        if ([string](Get-FmpValue $disk 'busType') -eq 'NVMe') { $nativeNvme++ }
+    }
+    $predicted = $false
+    $predictionReported = $false
+    foreach ($item in @(Get-FmpValue $D 'storage.smart.items')) {
+        $pf = Get-FmpValue $item 'predictFailure'
+        if ($pf -isnot [bool]) { continue }
+        $predictionReported = $true
+        if ($pf) { $predicted = $true }
+    }
+    foreach ($disk in @(Get-FmpValue $D 'storage.physicalDisks')) {
+        $pf = Get-FmpValue $disk 'reliability.predictFailure'
+        if ($pf -isnot [bool]) { continue }
+        $predictionReported = $true
+        if ($pf) { $predicted = $true }
+    }
+    $predictionState = 'unavailable'
+    if ($predicted) { $predictionState = 'predicted' } elseif ($predictionReported) { $predictionState = 'reported' }
     $health = 'unknown'
-    $hv = [ordered]@{ smart = [string](Get-FmpValue $D 'storage.smart.status') }
+    $hv = [ordered]@{ smart = [string](Get-FmpValue $D 'storage.smart.status'); prediction = $predictionState
+        native = $nativeRead; nativeTotal = $nativeTotal; nvmeHealth = $nativeNvme }
     $u = [string](Get-FmpValue $checks['storage.disk_health_unhealthy'] 'state')
     $p = [string](Get-FmpValue $checks['storage.smart_predict_failure'] 'state')
     if ($u -eq 'finding' -or $p -eq 'finding') { $health = 'yes' }
     elseif ($u -eq 'pass' -and $p -eq 'pass') { $health = 'no' }
+    elseif ($u -eq 'pass' -and $nativeTotal -gt 0 -and $nativeRead -ge $nativeTotal) { $health = 'no' }
     elseif ($u -eq 'pass') { $health = 'partial_unknown' }
     $lims = @('diag.lim.health_is_reported')
-    if ($hv.smart -in @('access_denied', 'unsupported', 'error')) { $lims += 'diag.lim.smart_unavailable' }
+    if ($nativeRead -gt 0) {
+        $lims += 'diag.lim.health_no_guarantee'
+        if ($nativeRead -lt $nativeTotal) { $lims += 'diag.lim.native_partial' }
+    }
+    elseif ($hv.smart -in @('access_denied', 'unsupported', 'error')) { $lims += 'diag.lim.smart_unavailable' }
     Write-Output (New-FmpDiagQuestion -Id 'storage_health' -Area 'storage_history' -Answer $health -Confidence 'medium' -Source 'storage.physicalDisks' -Window 'snapshot' -Values $hv -Limitations $lims)
 }
 
@@ -990,6 +1030,12 @@ function Add-FmpDiagQuestionText {
     }
     if ($Question['id'] -eq 'ports_current' -and $Question['window'] -eq 'snapshot') {
         $Question['text'] = Get-FmpDiagText $Locales 'diag.q.ports_current.measured' $Question['values'] $Language
+    }
+    elseif ($Question['id'] -eq 'storage_health' -and $ans -eq 'no' -and (ConvertTo-FmpNullableInt (Get-FmpValue $Question['values'] 'native')) -gt 0) {
+        $Question['text'] = Get-FmpDiagText $Locales 'diag.q.storage_health.noNative' $Question['values'] $Language
+    }
+    elseif ($Question['id'] -eq 'storage_health' -and $ans -eq 'partial_unknown' -and (ConvertTo-FmpNullableInt (Get-FmpValue $Question['values'] 'native')) -gt 0) {
+        $Question['text'] = Get-FmpDiagText $Locales 'diag.q.storage_health.partialNative' $Question['values'] $Language
     }
     elseif ($ans -in @('access_denied', 'unsupported', 'error', 'not_collected', 'unknown', 'partial_unknown')) {
         $line = Get-FmpDiagText $Locales ('diag.q.' + $Question['id'] + '.label') $null $Language

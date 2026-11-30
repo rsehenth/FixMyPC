@@ -595,6 +595,7 @@ $stubs = @{
     'Startup.ps1' = "function Get-FmpStartupData { return Invoke-FmpCollector -Name 'startup' -Body $stubBody }"
     'Performance.ps1' = "function Get-FmpPerformanceData { return Invoke-FmpCollector -Name 'performance' -Body $stubBody }"
     'Storage.ps1' = "function Get-FmpStorageData { return Invoke-FmpCollector -Name 'storage' -Body $stubBody }"
+    'StorageSmart.ps1' = "function Get-FmpStorageNativeDeviceData { param([int]`$DiskNumber, [string]`$BusType, [string]`$ExpectedSerialClean) return `$null }"
     'Advanced.ps1' = "function Get-FmpAdvancedData { return Invoke-FmpCollector -Name 'advanced' -Body $stubBody }"
     'Investigations.ps1' = "function Invoke-FmpInvestigationPlan { param([object]`$Diagnostic, [object]`$Analysis, [object]`$RuleConfig, [string]`$Symptom, [string]`$DuringProblem, [string]`$Depth) return [ordered]@{ version = '1'; depth = `$Depth; categories = @('H'); budgetMs = 45000; elapsedMs = 1; budgetExceeded = `$false; runs = @([ordered]@{ id = 'wer_events'; level = 1; category = 'H'; hypotheses = @('application_failures'); state = 'empty'; elapsedMs = 1; truncated = `$false }); results = [ordered]@{ wer_events = [ordered]@{ state = 'empty'; truncated = `$false; summary = [ordered]@{ records = 0; reports = 0; newRecent = 0; recentHours = 48 } } } } }"
 }

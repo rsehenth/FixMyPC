@@ -110,7 +110,7 @@ Start-FmpSuite 'B. CLI: -Plan, execucao sem autorizacao, autorizacao invalida e 
 # Project copy whose collectors throw at load: reaching them proves consent passed; nothing real is ever queried.
 $stubEntry = @{
     'System.ps1' = 'Get-FmpSystemData'; 'Events.ps1' = 'Get-FmpEventData'; 'Startup.ps1' = 'Get-FmpStartupData'; 'Performance.ps1' = 'Get-FmpPerformanceData'
-    'Storage.ps1' = 'Get-FmpStorageData'; 'Advanced.ps1' = 'Get-FmpAdvancedData'; 'Observation.ps1' = 'Get-FmpObservationData'
+    'Storage.ps1' = 'Get-FmpStorageData'; 'StorageSmart.ps1' = 'Get-FmpStorageNativeDeviceData'; 'Advanced.ps1' = 'Get-FmpAdvancedData'; 'Observation.ps1' = 'Get-FmpObservationData'
     'Investigations.ps1' = 'Invoke-FmpInvestigationPlan'
 }
 function New-FmpMockProject {
@@ -558,6 +558,97 @@ $jsonBytes = [System.Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-FmpJson
 $script:Metrics.Add('diagnostic-sanitized.json slow-use: ' + $jsonBytes + ' bytes')
 Assert-FmpTrue -Name ('analise do diagnostico e leve (' + $avgMs + ' ms)') -Condition ($avgMs -lt 5000)
 Assert-FmpTrue -Name ('JSON sanitizado pequeno (' + $jsonBytes + ' bytes)') -Condition ($jsonBytes -lt 1MB)
+
+# =====================================================================
+Start-FmpSuite 'L. SMART nativo reconhecido no diagnostico e no relatorio'
+function Get-FmpNativeDisk {
+    param([string]$Bus, [string]$State = 'ok', [string]$Identity = 'verified', [System.Collections.IDictionary]$Metrics = @{},
+          [string]$Attention = '', [object]$Predict = $null, [string]$Coverage = 'available')
+    $type = switch ($Bus) { 'NVMe' { 'nvme_ssd' } 'SATA' { 'sata_ssd' } default { 'hdd' } }
+    return [ordered]@{
+        index = 0; friendlyName = ('Example ' + $Bus + ' disk'); mediaType = 'SSD'; busType = $Bus; diskType = $type
+        healthStatus = 'Healthy'; operationalStatus = 'Online'; osDiskNumber = 0; diskRef = 'disk-0'; sizeBytes = 500GB
+        reliability = [ordered]@{ coverage = $Coverage; confidence = 'high'
+            sources = [ordered]@{ counters = 'ok'; native = $State }
+            metrics = [ordered]@{ Temperature = 38 }; metricSources = [ordered]@{}
+            predictFailure = $Predict }
+        smartNative = [ordered]@{ state = $State; identity = $Identity; attention = $Attention
+            predictFailure = $Predict
+            metrics = $Metrics; metricSources = [ordered]@{}; limitations = [ordered]@{}; divergences = @() }
+    }
+}
+function Get-FmpFourDiskDoc {
+    # 2.1: four disks, all with verified native SMART, none with the legacy
+    # WMI/ATA boolean predictor (the NVMe case from the real 0.2.1 run).
+    $doc = Get-FmpFixtureDoc 'diag-healthy-full.json'
+    $doc['storage']['physicalDisks'] = @(
+        (Get-FmpNativeDisk -Bus 'NVMe' -Metrics ([ordered]@{ criticalWarning = 0; mediaAndDataIntegrityErrors = 0; percentageUsed = 4
+            availableSparePct = 100; availableSpareThresholdPct = 10; unsafeShutdowns = 286; errorLogEntries = 25484; temperatureC = 38; powerOnHours = 8765 }))
+        (Get-FmpNativeDisk -Bus 'SATA' -Metrics ([ordered]@{ temperatureC = 41; percentageUsed = 9; reallocatedSectors = 0; currentPendingSectors = 0; offlineUncorrectable = 0; powerOnHours = 12000 }))
+        (Get-FmpNativeDisk -Bus 'SATA' -Metrics ([ordered]@{ temperatureC = 40; percentageUsed = 7; reallocatedSectors = 0; powerOnHours = 11000 }))
+        (Get-FmpNativeDisk -Bus 'ATA' -Metrics ([ordered]@{ temperatureC = 33; powerOnHours = 20000; udmaCrcErrors = 1; reallocatedSectors = 0; currentPendingSectors = 0 }))
+    )
+    $doc['storage']['smart'] = [ordered]@{ status = 'unsupported'; checked = 0; items = @() }
+    return $doc
+}
+$nat = Invoke-FmpDx -Doc (Get-FmpFourDiskDoc) -Symptom 'slow' -During 'no'
+$nh = Get-FmpQ $nat.Dx 'storage_health'
+Assert-FmpEqual -Name 'SMART nativo 4/4: saude no, mesmo sem preditor ATA no NVMe' -Expected 'no' -Actual $nh['answer']
+Assert-FmpTrue -Name 'valores distinguem cobertura nativa, preditor e log de saude NVMe' -Condition ($nh['values']['native'] -eq 4 -and $nh['values']['nativeTotal'] -eq 4 -and $nh['values']['nvmeHealth'] -eq 1 -and $nh['values']['prediction'] -eq 'unavailable')
+Assert-FmpTrue -Name 'texto deriva dos dados, cita as leituras nativas e nao sobra placeholder' -Condition ($nh['text'] -match 'leituras SMART nativas' -and $nh['text'] -notmatch '\{[A-Za-z]+\}')
+Assert-FmpTrue -Name 'limitacao: dentro do esperado nao garante ausencia de defeitos' -Condition (@($nh['limitationKeys']) -contains 'diag.lim.health_no_guarantee')
+Assert-FmpTrue -Name 'com dados nativos obtidos, nao afirma que SMART nao pôde ser lido' -Condition (@($nh['limitationKeys']) -notcontains 'diag.lim.smart_unavailable')
+Assert-FmpTrue -Name 'sem sugestao de ferramenta do fabricante quando os dados foram obtidos' -Condition (@($nat.Dx['nextSteps']) -notcontains 'diag.next.smart_vendor')
+Assert-FmpTrue -Name 'saude reconhecida nao entra na lista de nao verificados' -Condition (@(@($nat.Dx['notVerified']) | Where-Object { $_['id'] -eq 'storage_health' }).Count -eq 0)
+Assert-FmpEqual -Name 'contadores historicos (25484/286/1) nao geram achado: conclusao none' -Expected 'none' -Actual $nat.Dx['conclusion']
+Assert-FmpEqual -Name 'nenhum achado principal inventado a partir dos contadores' -Expected 0 -Actual (@($nat.Dx['keyFindings']).Count)
+Assert-FmpTrue -Name 'documento sanitizado continua valido' -Condition (Test-FmpDiagnosticDocument $nat.Sanitized)
+$natHtml = [System.Net.WebUtility]::HtmlDecode((Get-FmpRenderHtml -Sanitized $nat.Sanitized -Lang 'pt-BR'))
+Assert-FmpTrue -Name 'secao SMART do relatorio deriva dos dados (todos os 4 discos)' -Condition ($natHtml.Contains('Todos os 4 discos forneceram dados SMART nativos'))
+Assert-FmpTrue -Name 'resumo afirma que nao garante ausencia de defeitos' -Condition ($natHtml.Contains('Isso não garante ausência de defeitos'))
+Assert-FmpTrue -Name 'resumo aponta verificacoes adicionais indisponiveis' -Condition ($natHtml.Contains('permaneceram indisponíveis'))
+Assert-FmpTrue -Name 'cartao traz a nota de contadores acumulados' -Condition ($natHtml.Contains('Contadores acumulados desde a fabricação'))
+Assert-FmpTrue -Name 'texto da pergunta no HTML coincide com o JSON' -Condition ($natHtml.Contains($nh['text']))
+Assert-FmpTrue -Name 'JSON sanitizado carrega o mesmo texto' -Condition ((ConvertTo-FmpJsonText -Data $nat.Sanitized) -match 'leituras SMART nativas')
+$natEn = Invoke-FmpDx -Doc (Get-FmpFourDiskDoc) -Symptom 'slow' -Lang 'en'
+$nhEn = Get-FmpQ $natEn.Dx 'storage_health'
+Assert-FmpTrue -Name 'EN: texto nativo e limitacao de nao-garantia' -Condition ($nhEn['text'] -match 'native SMART readings' -and (@($nhEn['limitations']) -join ' ') -match 'latent defects')
+$natEnHtml = [System.Net.WebUtility]::HtmlDecode((Get-FmpRenderHtml -Sanitized $natEn.Sanitized -Lang 'en'))
+Assert-FmpTrue -Name 'EN: secao SMART deriva dos dados' -Condition ($natEnHtml.Contains('All 4 disks provided native SMART data'))
+$critDoc = Get-FmpFourDiskDoc
+$critDoc['storage']['physicalDisks'][0]['smartNative']['metrics']['criticalWarning'] = 4
+$critDoc['storage']['physicalDisks'][0]['smartNative']['attention'] = 'critical'
+$nc = Invoke-FmpDx -Doc $critDoc -Symptom 'slow'
+Assert-FmpEqual -Name 'aviso critico do dispositivo: saude sim' -Expected 'yes' -Actual (Get-FmpQ $nc.Dx 'storage_health')['answer']
+Assert-FmpTrue -Name 'achado critico do dispositivo permanece principal' -Condition (@(@($nc.Dx['keyFindings']) | Where-Object { $_['kind'] -eq 'rule' -and $_['id'] -eq 'storage.disk_health_unhealthy' }).Count -ge 1)
+$ncHtml = [System.Net.WebUtility]::HtmlDecode((Get-FmpRenderHtml -Sanitized $nc.Sanitized -Lang 'pt-BR'))
+Assert-FmpTrue -Name 'cartao denuncia o alerta critico e o resumo aponta atencao' -Condition ($ncHtml.Contains('O dispositivo relatou um alerta crítico') -and $ncHtml.Contains('Há indicadores de atenção registrados'))
+$partDoc = Get-FmpFourDiskDoc
+$partDoc['storage']['physicalDisks'] = @(
+    (Get-FmpNativeDisk -Bus 'NVMe' -Metrics ([ordered]@{ criticalWarning = 0; mediaAndDataIntegrityErrors = 0; percentageUsed = 4; unsafeShutdowns = 286; errorLogEntries = 25484 }))
+    (Get-FmpNativeDisk -Bus 'SATA' -State 'access_denied' -Identity 'device-number' -Coverage 'partial')
+)
+$pp = Invoke-FmpDx -Doc $partDoc -Symptom 'general'
+$ph = Get-FmpQ $pp.Dx 'storage_health'
+Assert-FmpEqual -Name 'cobertura nativa parcial: parcialmente desconhecida' -Expected 'partial_unknown' -Actual $ph['answer']
+Assert-FmpTrue -Name 'texto parcial distingue o que foi lido do que ficou de fora' -Condition ($ph['text'] -match 'mas o restante não pôde ser verificado')
+Assert-FmpTrue -Name 'limitacoes de cobertura parcial registradas' -Condition (@($ph['limitationKeys']) -contains 'diag.lim.native_partial' -and @($ph['limitationKeys']) -contains 'diag.lim.health_no_guarantee')
+Assert-FmpTrue -Name 'parcial permanece nos nao verificados e sugere a ferramenta do fabricante' -Condition ((@(@($pp.Dx['notVerified']) | Where-Object { $_['id'] -eq 'storage_health' }).Count -eq 1) -and (@($pp.Dx['nextSteps']) -contains 'diag.next.smart_vendor'))
+$denDoc = Get-FmpFourDiskDoc
+$denDoc['storage']['physicalDisks'] = @((Get-FmpNativeDisk -Bus 'NVMe' -State 'access_denied' -Identity 'device-number' -Coverage 'partial'))
+$dd = Invoke-FmpDx -Doc $denDoc -Symptom 'slow'
+$dh = Get-FmpQ $dd.Dx 'storage_health'
+Assert-FmpEqual -Name 'acesso negado ao dispositivo: parcialmente desconhecida' -Expected 'partial_unknown' -Actual $dh['answer']
+Assert-FmpTrue -Name 'texto generico continua dizendo que SMART nao pôde ser verificado' -Condition ($dh['text'] -match 'os dados SMART não puderam ser verificados')
+Assert-FmpTrue -Name 'sem leitura nativa: limitacao de SMART indisponivel volta e nao-garantia nao aparece' -Condition (@($dh['limitationKeys']) -contains 'diag.lim.smart_unavailable' -and @($dh['limitationKeys']) -notcontains 'diag.lim.health_no_guarantee')
+$uvDoc = Get-FmpFourDiskDoc
+$uvDoc['storage']['physicalDisks'] = @((Get-FmpNativeDisk -Bus 'NVMe' -State 'ok' -Identity 'unverified' -Coverage 'partial'))
+$uvr = Invoke-FmpDx -Doc $uvDoc -Symptom 'slow'
+Assert-FmpEqual -Name 'identidade nao verificada nao conta como leitura obtida' -Expected 'partial_unknown' -Actual (Get-FmpQ $uvr.Dx 'storage_health')['answer']
+$noSn = Invoke-FmpDx -Doc (Get-FmpFixtureDoc 'diag-healthy-full.json') -Symptom 'slow'
+$noSnHtml = [System.Net.WebUtility]::HtmlDecode((Get-FmpRenderHtml -Sanitized $noSn.Sanitized -Lang 'pt-BR'))
+Assert-FmpTrue -Name 'sem leitura nativa: resumo derivado de SMART nativo nao aparece' -Condition (-not $noSnHtml.Contains('forneceram dados SMART nativos'))
+Assert-FmpEqual -Name 'fixture sem smartNative preserva o comportamento anterior' -Expected 'partial_unknown' -Actual (Get-FmpQ $noSn.Dx 'storage_health')['answer']
 
 # =====================================================================
 Write-Host ''

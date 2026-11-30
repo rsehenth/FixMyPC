@@ -917,6 +917,17 @@ function Get-FmpDiskReliabilityHtml {
             if ($null -eq $limitText -or $limitText -eq '') { $limitText = [string]$snLimit.Value }
             [void]$sb.Append('<p class="small muted">' + (Get-FmpEsc $limitText) + '</p>')
         }
+        # Lifetime counters are context, not verdicts: accumulated error-log
+        # entries, unsafe shutdowns or CRC errors never read as active faults.
+        $hasCumulative = $false
+        if ($null -ne $snMetrics) {
+            foreach ($ck in @('errorLogEntries', 'unsafeShutdowns', 'udmaCrcErrors')) {
+                if ($null -ne (Get-FmpValue $snMetrics $ck)) { $hasCumulative = $true; break }
+            }
+        }
+        if ($hasCumulative) {
+            [void]$sb.Append('<p class="small muted">' + (Get-FmpEsc (Get-FmpText 'report.storage.native.cumulative')) + '</p>')
+        }
     }
     [void]$sb.Append('</dl><ul class="disk-sources small">')
     foreach ($source in @('counters', 'association', 'native', 'prediction')) {
@@ -942,6 +953,46 @@ function Get-FmpDiskReliabilityHtml {
     [void]$sb.Append((Get-FmpCalloutHtml -Kind $kind -Text (Get-FmpText ('report.storage.conclusion.' + $note))))
     [void]$sb.Append('</article>')
     return $sb.ToString()
+}
+
+function Get-FmpSmartNativeSummaryHtml {
+    # Data-driven SMART overview for the storage section: what the native
+    # read-only queries returned, what the available indicators said, and
+    # which additional checks stayed unavailable. Never a health verdict:
+    # read numbers and their coverage come from the collected document.
+    param([object]$D)
+    $total = 0
+    $read = 0
+    $signals = $false
+    foreach ($disk in @(Get-FmpValue $D 'storage.physicalDisks')) {
+        if ($null -eq $disk) { continue }
+        $total++
+        $sn = Get-FmpValue $disk 'smartNative'
+        if ($null -eq $sn) { continue }
+        if ((Get-FmpValue $sn 'identity') -eq 'unverified') { continue }
+        if ((Get-FmpValue $sn 'state') -notin @('ok', 'partial')) { continue }
+        $read++
+        if ((Get-FmpValue $disk 'reliability.predictFailure') -eq $true -or
+            [string](Get-FmpValue $sn 'attention') -in @('warning', 'critical')) { $signals = $true }
+    }
+    if ($read -eq 0) { return '' }
+    $parts = @()
+    if ($total -gt 0 -and $read -ge $total) {
+        $parts += (Get-FmpText 'report.storage.smart.nativeAll' -Vals @((Get-FmpNum -Value $read -Decimals 0)))
+    }
+    else {
+        $parts += (Get-FmpText 'report.storage.smart.nativeSome' -Vals @((Get-FmpNum -Value $read -Decimals 0), (Get-FmpNum -Value $total -Decimals 0)))
+    }
+    if ($signals) { $parts += (Get-FmpText 'report.storage.smart.attention') }
+    else { $parts += (Get-FmpText 'report.storage.smart.noCritical') }
+    $smart = Get-FmpValue $D 'storage.smart'
+    $checked = 0
+    if ($null -ne $smart) { $checked = ConvertTo-FmpNullableInt (Get-FmpValue $smart 'checked') }
+    if ($null -eq $smart -or [string](Get-FmpValue $smart 'status') -ne 'ok' -or $checked -lt $total) {
+        $parts += (Get-FmpText 'report.storage.smart.additionalUnavailable')
+    }
+    $parts += (Get-FmpText 'report.storage.smart.notGuarantee')
+    return '<p class="small">' + (Get-FmpEsc ($parts -join ' ')) + '</p>'
 }
 
 function Get-FmpStorageSectionHtml {
@@ -976,6 +1027,7 @@ function Get-FmpStorageSectionHtml {
         [void]$sb.Append('<div class="disk-grid">')
         foreach ($disk in $cards) { [void]$sb.Append((Get-FmpDiskReliabilityHtml $disk)) }
         [void]$sb.Append('</div>')
+        [void]$sb.Append((Get-FmpSmartNativeSummaryHtml $D))
         return $sb.ToString()
     }
     [void]$sb.Append((ConvertTo-FmpTable -Rows (Get-FmpValue -Data $D -Path 'storage.physicalDisks') -Columns @(
@@ -999,6 +1051,7 @@ function Get-FmpStorageSectionHtml {
     if ($null -ne $nativeSmart -and (ConvertTo-FmpNullableDouble (Get-FmpValue $nativeSmart 'devicesRead')) -gt 0) {
         [void]$sb.Append('<p class="small">' + (Get-FmpEsc (Get-FmpText 'report.storage.native.summary' -Vals @((Get-FmpNum -Value (Get-FmpValue $nativeSmart 'devicesRead') -Decimals 0)))) + '</p>')
     }
+    [void]$sb.Append((Get-FmpSmartNativeSummaryHtml $D))
     return $sb.ToString()
 }
 
