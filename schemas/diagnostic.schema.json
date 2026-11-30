@@ -228,6 +228,7 @@
                   "coverage": { "enum": ["available", "partial", "unavailable"] },
                   "confidence": { "enum": ["high", "medium", "low"] },
                   "predictFailure": { "type": ["boolean", "null"] },
+                  "predictionSource": { "type": ["string", "null"], "enum": ["wmi", "native"], "description": "Which source produced predictFailure: the legacy ATA/WMI predictor or the consultative native device read." },
                   "sources": { "type": "object", "additionalProperties": { "type": "string" } },
                   "metrics": { "type": "object", "additionalProperties": { "type": "number" } },
                   "metricSources": { "type": "object", "additionalProperties": { "enum": ["counters", "association", "native"] } }

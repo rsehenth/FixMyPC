@@ -171,6 +171,32 @@ function ConvertTo-FmpSanitizedDiagnostic {
         # -is [pscustomobject]. Without this guard, numbers such as min/max/p90 become an empty object.
         if ($node -is [System.ValueType]) { return $node }
 
+        # PSObject-wrapped strings (Sort-Object output) also answer -is [pscustomobject],
+        # so the string branch must run BEFORE the dictionary/PSCustomObject branch;
+        # otherwise the string's adapter properties (Length) replace the value.
+        if ($node -is [string]) {
+            $sIn = $node
+            if ($null -ne $serviceLuids -and @($serviceLuids).Count -gt 0) {
+                foreach ($sfx in $serviceLuids) {
+                    if ([string]::IsNullOrEmpty($sfx)) { continue }
+                    $sNew = [regex]::Replace($sIn, ('(?i)_' + [regex]::Escape($sfx) + '(?![\w])'), '_<LUID>')
+                    if ($sNew -ne $sIn) {
+                        $script:FmpRedactionCounts++
+                        $sIn = $sNew
+                    }
+                }
+            }
+            # FMP-08: private identifiers (computer/user name) are scrubbed in EVERY string field, so a field the
+            # collectors did not exist for yet cannot leak them. Identifiers shorter than 3 characters would shred
+            # unrelated text, so they stay limited to the fields that always held names.
+            $identifiers = @($PrivateIdentifiers | Where-Object { $_.Length -ge 3 })
+            if ($field -in @('name', 'names', 'provider', 'displayName', 'friendlyName', 'deviceName', 'items', 'file', 'publisher', 'detail', 'note')) {
+                $identifiers = $PrivateIdentifiers
+            }
+            $s = Hide-FmpSensitiveValue -Value $sIn -FieldName $field -PrivateIdentifiers $identifiers
+            return Limit-FmpString $s $MaxStringLength
+        }
+
         if ($node -is [System.Collections.IDictionary] -or $node -is [pscustomobject]) {
             $entries = Get-FmpEntries $node
             $entryLuids = @()
@@ -227,28 +253,6 @@ function ConvertTo-FmpSanitizedDiagnostic {
                 $truncatedByPath[$path] = $rec
             }
             return ,$list.ToArray()
-        }
-        if ($node -is [string]) {
-            $sIn = $node
-            if ($null -ne $serviceLuids -and @($serviceLuids).Count -gt 0) {
-                foreach ($sfx in $serviceLuids) {
-                    if ([string]::IsNullOrEmpty($sfx)) { continue }
-                    $sNew = [regex]::Replace($sIn, ('(?i)_' + [regex]::Escape($sfx) + '(?![\w])'), '_<LUID>')
-                    if ($sNew -ne $sIn) {
-                        $script:FmpRedactionCounts++
-                        $sIn = $sNew
-                    }
-                }
-            }
-            # FMP-08: private identifiers (computer/user name) are scrubbed in EVERY string field, so a field the
-            # collectors did not exist for yet cannot leak them. Identifiers shorter than 3 characters would shred
-            # unrelated text, so they stay limited to the fields that always held names.
-            $identifiers = @($PrivateIdentifiers | Where-Object { $_.Length -ge 3 })
-            if ($field -in @('name', 'names', 'provider', 'displayName', 'friendlyName', 'deviceName', 'items', 'file', 'publisher', 'detail', 'note')) {
-                $identifiers = $PrivateIdentifiers
-            }
-            $s = Hide-FmpSensitiveValue -Value $sIn -FieldName $field -PrivateIdentifiers $identifiers
-            return Limit-FmpString $s $MaxStringLength
         }
         return $node
     }

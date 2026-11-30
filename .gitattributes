@@ -1,0 +1,5 @@
+# The embedded C# shim in SmartNative.ps1 is content-pinned by SHA-256
+# (ReadOnlyPolicy.ps1). The pin matches the normalized (LF) blob, so this
+# path must always check out with LF: with core.autocrlf=true the scan and
+# the shim loader would both see CRLF inside the here-string and refuse.
+src/common/SmartNative.ps1 text eol=lf

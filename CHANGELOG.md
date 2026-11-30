@@ -1,5 +1,50 @@
 # Changelog
 
+## Unreleased - post-audit maintenance (0.2.2-preview candidate)
+
+Fixes proven by the 2026-11-30 full physical audit (four disks, native SMART
+readings working, Defender disabled with a third-party antivirus registered).
+No collector protocol, scoring rule or the native SMART reader changed.
+
+### Fixed
+- The limitations section no longer claims "SMART indisponível nesta execução"
+  when a valid SMART source answered. The storage module records that generic
+  limitation only when no source is available; when the consultative native
+  readings returned data, the limitation names the actual gap — the legacy
+  WMI/CIM failure prediction (`MSStorageDriver_FailurePredictStatus`) being
+  unavailable or incomplete — with the per-run device coverage
+  (`limit.smart_prediction_provider_unavailable`, values {checked}/{inventory}).
+  The scored `storage.smart` sub-check, the diagnosis and the health score are
+  unchanged.
+- The methodology page rendered `System.Collections.Specialized.OrderedDictionary`
+  instead of the Storage module's static command inventory. `Sort-Object -Unique`
+  (used to merge the `Storage.ps1` + `StorageSmart.ps1` inventories) wraps its
+  output strings in a PSObject, which also answers `-is [pscustomobject]`; the
+  sanitizer therefore took the object branch and replaced each command string
+  with `{Length: n}` (its only adapter property), which the report printed as the
+  type name. The sanitizer now classifies strings before the
+  dictionary/PSCustomObject branch, so wrapped pipeline output stays text. The
+  page now lists the commands the static inventory actually recognized
+  (`Get-CimAssociatedInstance`, `Get-CimInstance`, `Get-PhysicalDisk`,
+  `Get-StorageReliabilityCounter`, `Get-Volume`).
+- `MSFT_MpComputerStatus.AntivirusSignatureAge = 65535` is the WMI sentinel for
+  "no signature age" (e.g. Microsoft Defender disabled while a third-party
+  antivirus is registered). The collector maps it to an absent value instead of
+  presenting a fabricated age, and the Defender table states "Indisponível" for
+  every missing field (dates included) instead of a bare dash.
+
+### Changed
+- The disk card names the source behind a failure prediction: the legacy
+  ATA/WMI predictor ("Previsão de falha (preditor ATA/WMI)") versus the
+  consultative native device read ("leitura nativa do dispositivo"), via the new
+  `reliability.predictionSource` field (`wmi`/`native`, documented in the
+  diagnostic schema). NVMe devices label their native block "Indicadores NVMe
+  (Health Log do dispositivo)" instead of generic native SMART, in both
+  languages.
+- Parenthesized numeric ids (event ids such as 4231/4266) render inside a
+  no-wrap span, so the print layout can no longer split the number across lines
+  in text that is allowed to wrap anywhere.
+
 ## 0.2.1-preview - 2026-11-30 (local release candidate)
 
 - Added PT-BR and English welcome flows for Claude Code and Codex. An explicit language choice takes precedence over the conversation language.

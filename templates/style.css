@@ -246,6 +246,7 @@ table.data td { border-bottom: 1px solid var(--line-soft); padding: 8px 12px; ve
 .disk-sources { padding-left: 1.2em; }
 .disk-sources li { margin-block: 3px; }
 .evidence-period { display: inline-block; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: .82em; }
+.nb { white-space: nowrap; }
 table.data tbody tr:last-child td, table.data tbody tr:last-child th { border-bottom: 0; }
 table.data tbody tr:hover td { background: #f8fafd; }
 table.data.kvt th { white-space: normal; width: 34%; background: transparent; border-bottom: 1px solid var(--line-soft); font-weight: 600; }

@@ -571,6 +571,30 @@ Assert-FmpTrue -Name 'Native ATA prediction never overrides an existing WMI pred
 Assert-FmpTrue -Name 'Storage identifiers used for native matching never leave the collector' -Condition ((ConvertTo-FmpJsonText -Data $stNative.Output) -notmatch 'SYNTH-')
 Assert-FmpTrue -Name 'Native limitation recorded for every-disk failure is absent when devices answered' -Condition (@(Get-FmpValue $stNative.Output 'limits' | Where-Object { (Get-FmpValue $_ 'key') -eq 'native_smart_unavailable' }).Count -eq 0)
 
+# Regressao (auditoria 2026-11-30): com leitura nativa valida em parte dos
+# discos, a limitacao generica "SMART indisponivel nesta execucao" nao pode
+# existir; a limitacao deve apontar o provedor WMI/CIM e a cobertura.
+Assert-FmpTrue -Name 'Native readings: generic smart_unavailable limitation is absent' -Condition (@(Get-FmpValue $stNative.Output 'limits' | Where-Object { (Get-FmpValue $_ 'key') -eq 'smart_unavailable' }).Count -eq 0)
+$provLim = @(Get-FmpValue $stNative.Output 'limits' | Where-Object { (Get-FmpValue $_ 'key') -eq 'smart_prediction_provider_unavailable' })
+Assert-FmpEqual -Name 'Native readings: WMI/CIM provider limitation is recorded once' -Expected 1 -Actual $provLim.Count
+Assert-FmpEqual -Name 'Provider limitation records prediction coverage (checked/inventory)' -Expected '1/3' -Actual ('{0}/{1}' -f (Get-FmpValue $provLim[0] 'values[0]'), (Get-FmpValue $provLim[0] 'values[1]'))
+Assert-FmpEqual -Name 'Prediction provenance stays with its source (wmi)' -Expected 'wmi' -Actual (Get-FmpValue $pdn[2] 'reliability.predictionSource')
+
+# Variante da auditoria: predicao WMI negada por completo, leitura nativa OK.
+$nativeWmiDeniedMock = $nativeStorageMock.Replace(
+    "    if (`$ClassName -eq 'MSStorageDriver_FailurePredictStatus') { return @([pscustomobject]@{ InstanceName = 'SYNTH-PNP-B_0'; PredictFailure = `$true; Active = `$true; Reason = 7 }) }",
+    "    if (`$ClassName -eq 'MSStorageDriver_FailurePredictStatus') { throw [System.UnauthorizedAccessException]::new('Access denied') }").Replace(
+    "    if (`$ClassName -eq 'Win32_DiskDrive') { return @([pscustomobject]@{ Index = 2; PNPDeviceID = 'SYNTH-PNP-B'; SerialNumber = 'SYNTH-SATA-B' }) }",
+    "    if (`$ClassName -eq 'Win32_DiskDrive') { throw [System.UnauthorizedAccessException]::new('Access denied') }")
+Assert-FmpTrue -Name 'pre-condicao: mock da auditoria montado (predicao WMI negada)' -Condition ($nativeWmiDeniedMock -notmatch 'SYNTH-PNP-B_0' -and $nativeWmiDeniedMock -match 'FailurePredictStatus.{0,40}UnauthorizedAccess')
+$stDen2 = Invoke-FmpIsolatedCollector -CollectorFile 'Storage.ps1' -MockScript $nativeWmiDeniedMock -InvocationScript 'Get-FmpStorageData'
+Assert-FmpEqual -Name 'WMI denied: smart subcheck stays access_denied (scoring unchanged)' -Expected 'access_denied' -Actual (Get-FmpSubCheckState $stDen2.Output 'storage.smart')
+Assert-FmpTrue -Name 'WMI denied with native readings: no generic smart_unavailable' -Condition (@(Get-FmpValue $stDen2.Output 'limits' | Where-Object { (Get-FmpValue $_ 'key') -eq 'smart_unavailable' }).Count -eq 0)
+$provLim2 = @(Get-FmpValue $stDen2.Output 'limits' | Where-Object { (Get-FmpValue $_ 'key') -eq 'smart_prediction_provider_unavailable' })
+Assert-FmpEqual -Name 'WMI denied: provider limitation coverage is 1/3 (native prediction counted)' -Expected '1/3' -Actual ('{0}/{1}' -f (Get-FmpValue $provLim2[0] 'values[0]'), (Get-FmpValue $provLim2[0] 'values[1]'))
+Assert-FmpTrue -Name 'WMI denied: native readings keep native subcheck passing' -Condition ((Get-FmpSubCheckState $stDen2.Output 'storage.smartNative') -eq 'pass')
+Assert-FmpEqual -Name 'Prediction provenance from the native read (native)' -Expected 'native' -Actual (Get-FmpValue @($stDen2.Output.data.physicalDisks)[2] 'reliability.predictionSource')
+
 # Storage access_denied vs missing cmdlets
 $storageDeniedMock = @'
 function Get-FmpSystemDrive { return 'C:' }
@@ -587,6 +611,7 @@ $stDen = Invoke-FmpIsolatedCollector -CollectorFile 'Storage.ps1' -MockScript $s
 Assert-FmpEqual -Name 'Storage Get-Volume UnauthorizedAccess -> access_denied (not unsupported)' -Expected 'access_denied' -Actual (Get-FmpSubCheckState $stDen.Output 'storage.volumeHealth')
 Assert-FmpEqual -Name 'Storage Get-PhysicalDisk UnauthorizedAccess -> access_denied' -Expected 'access_denied' -Actual (Get-FmpSubCheckState $stDen.Output 'storage.physicalDisks')
 Assert-FmpEqual -Name 'Storage SMART UnauthorizedAccess -> access_denied' -Expected 'access_denied' -Actual (Get-FmpSubCheckState $stDen.Output 'storage.smart')
+Assert-FmpTrue -Name 'No SMART source at all: generic smart_unavailable limitation is kept' -Condition (@(Get-FmpValue $stDen.Output 'limits' | Where-Object { (Get-FmpValue $_ 'key') -eq 'smart_unavailable' }).Count -eq 1)
 
 # Missing Storage cmdlets (CommandNotFoundException)
 $storageMissingMock = @'
@@ -938,6 +963,20 @@ Assert-FmpTrue -Name 'Advanced partial uninstall access denied preserves HKLM64 
 Assert-FmpEqual -Name 'Advanced Authenticode remains not_collected' -Expected 'not_collected' -Actual $advRes.Output.data.signatures.status
 Assert-FmpEqual -Name 'Advanced updates remains not_collected' -Expected 'not_collected' -Actual $advRes.Output.data.updates.status
 
+# Regressao (auditoria 2026-11-30): 65535 e a sentinela WMI (0xFFFF) de
+# MSFT_MpComputerStatus.AntivirusSignatureAge quando o Defender esta
+# desativado; nao pode ser exibida como idade real de assinatura.
+$advSentinelMock = $advMock.Replace(
+    "    throw (New-Object System.Management.Automation.CommandNotFoundException('Get-MpComputerStatus not found'))",
+    "    return [pscustomobject]@{ AMServiceEnabled = `$false; AntivirusEnabled = `$false; RealTimeProtectionEnabled = `$false; BehaviorMonitorEnabled = `$false; AntivirusSignatureLastUpdated = `$null; AntivirusSignatureAge = 65535; QuickScanEndTime = `$null; FullScanEndTime = `$null }")
+Assert-FmpTrue -Name 'pre-condicao: mock do Defender com sentinela montado' -Condition ($advSentinelMock -match 'AntivirusSignatureAge = 65535' -and $advSentinelMock -notmatch 'CommandNotFoundException\(''Get-MpComputerStatus')
+$advSent = Invoke-FmpIsolatedCollector -CollectorFile 'Advanced.ps1' -MockScript $advSentinelMock -InvocationScript 'Get-FmpAdvancedData'
+Assert-FmpTrue -Name 'Advanced sentinel mock executed without escape' -Condition (-not $advSent.Threw -and $null -eq $advSent.Escape)
+$defSent = Get-FmpValue $advSent.Output 'data.defender.data'
+Assert-FmpTrue -Name 'Defender disabled: signatureAgeDays sentinel 65535 is absent, never a real age' -Condition ($null -eq (Get-FmpValue $defSent 'signatureAgeDays'))
+Assert-FmpTrue -Name 'Defender disabled: signature age is not 65535' -Condition ((ConvertTo-FmpJsonText -Data $defSent) -notmatch '65535')
+Assert-FmpEqual -Name 'Defender disabled: flags stay false (evidence preserved)' -Expected $false -Actual (Get-FmpValue $defSent 'antivirusEnabled')
+
 # =====================================================================
 Start-FmpSuite '7. End-to-End 6-collector pipeline + Simple/Full equivalence + Volume stress'
 # =====================================================================
@@ -983,6 +1022,61 @@ $sanStatOut = (ConvertTo-FmpSanitizedDiagnostic -Diagnostic $sanStatProbe).obser
 Assert-FmpTrue -Name 'Sanitizer keeps scalar stats numeric (min/max/p90 not {})' -Condition (
     $sanStatOut.min -is [double] -and $sanStatOut.max -is [double] -and $sanStatOut.p90 -is [double] -and
     $sanStatOut.min -eq 9.4 -and $sanStatOut.max -eq 13.2 -and $sanStatOut.p90 -eq 13.2)
+
+# Regressao (auditoria 2026-11-30, pagina 22): a lista de comandos do modulo
+# Armazenamento usa a mesma expressao do ponto de entrada (Sort-Object -Unique).
+# O HTML da metodologia deve mostrar os comandos reconhecidos pelo inventario
+# estatico, nunca uma estrutura interna nem o nome de um tipo .NET.
+$invSrc = Join-Path $root 'src\collectors'
+$mStCmd = (Invoke-FmpIsolatedCollector -CollectorFile 'Storage.ps1' -MockScript $storageEdgeMock -InvocationScript 'Get-FmpStorageData').Output
+$mStCmd['commands'] = @((Get-FmpCommandInventory -Path (Join-Path $invSrc 'Storage.ps1')) +
+    (Get-FmpCommandInventory -Path (Join-Path $invSrc 'StorageSmart.ps1')) | Sort-Object -Unique)
+Assert-FmpTrue -Name 'pre-condicao: inventario estatico reconhece comandos do storage como strings' -Condition (@($mStCmd['commands']).Count -ge 4 -and @(@($mStCmd['commands']) | Where-Object { $_ -isnot [string] }).Count -eq 0)
+$diagCmds = Merge-FmpDiagnostics -Modules @($mSys, $mEv, $mStCmd, $mPf, $mSu, $mAd) -RunMeta $e2eMeta
+$anCmds = Invoke-FmpRules -Diagnostic $diagCmds -RuleConfig $ruleConfig -Mode 'full'
+$diagCmds['analysis'] = $anCmds
+$diagCmds['healthScore'] = Get-FmpHealthScore -Analysis $anCmds -RuleConfig $ruleConfig -Modules @($mSys, $mEv, $mStCmd, $mPf, $mSu, $mAd)
+$sanCmds = ConvertTo-FmpSanitizedDiagnostic -Diagnostic $diagCmds
+$stCmdRow = @(@($sanCmds['modules']) | Where-Object { (Get-FmpValue $_ 'id') -eq 'storage' })[0]
+Assert-FmpTrue -Name 'sanitizado: comandos do storage permanecem strings do inventario' -Condition (@(Get-FmpValue $stCmdRow 'commands') -contains 'Get-StorageReliabilityCounter' -and @(@($stCmdRow['commands']) | Where-Object { $_ -is [System.Collections.IDictionary] }).Count -eq 0)
+$htmlCmds = Get-FmpHtmlReportText -Diagnostic $sanCmds -Synthetic:$true -RedactionCount (Get-FmpRedactionCount)
+Assert-FmpTrue -Name 'metodologia HTML: lista do Armazenamento mostra os comandos reconhecidos' -Condition ($htmlCmds -match 'Armazenamento: [^<]*Get-StorageReliabilityCounter')
+Assert-FmpTrue -Name 'metodologia HTML: nenhum nome de tipo .NET exposto como comando' -Condition ($htmlCmds -notmatch 'OrderedDictionary')
+
+# Coerencia (auditoria 2026-11-30): com leitura nativa valida, a secao de
+# limitacoes nao pode dizer "SMART indisponivel nesta execucao"; o texto deve
+# apontar o provedor WMI/CIM com a cobertura de dispositivos da execucao.
+$mStLim = (Invoke-FmpIsolatedCollector -CollectorFile 'Storage.ps1' -MockScript $nativeWmiDeniedMock -InvocationScript 'Get-FmpStorageData').Output
+$diagLim = Merge-FmpDiagnostics -Modules @($mStLim) -RunMeta $e2eMeta
+$sanLim = ConvertTo-FmpSanitizedDiagnostic -Diagnostic $diagLim
+$htmlLim = Get-FmpHtmlReportText -Diagnostic $sanLim -Synthetic:$true -RedactionCount (Get-FmpRedactionCount)
+Assert-FmpTrue -Name 'limitacoes HTML: sem a frase generica de SMART indisponivel com nativo valido' -Condition ($htmlLim -notmatch 'SMART indispon&#237;vel nesta execu&#231;&#227;o|SMART unavailable in this run')
+Assert-FmpTrue -Name 'limitacoes HTML: limitacao do provedor WMI/CIM localizada com cobertura' -Condition ($htmlLim -match 'previs&#227;o de falha do Windows via WMI/CIM ficou indispon&#237;vel[^<]*\(1 de 3 dispositivos\)|WMI/CIM failure prediction was unavailable[^<]*\(1 of 3 devices\)')
+
+# Regressao (auditoria 2026-11-30): IDs de eventos como 4231/4266 nao podem
+# quebrar no meio do numero quando o texto circundante permite quebra.
+Assert-FmpEqual -Name 'IDs de evento entre parenteses ficam sem quebra no HTML' -Expected 'texto (<span class="nb">4231</span>) e (<span class="nb">4266</span>) fim' -Actual (ConvertTo-FmpNoBreakIds (Get-FmpEsc 'texto (4231) e (4266) fim'))
+Assert-FmpEqual -Name 'texto sem ID numerico permanece intacto' -Expected 'sem ids aqui' -Actual (ConvertTo-FmpNoBreakIds (Get-FmpEsc 'sem ids aqui'))
+Assert-FmpTrue -Name 'folha de estilo define .nb sem quebra' -Condition (([System.IO.File]::ReadAllText((Join-Path $root 'templates\style.css')) -match '\.nb\s*\{[^}]*white-space:\s*nowrap'))
+
+# Regressao (auditoria 2026-11-30): a predicao de falha nativa precisa ficar
+# distinta da predicao ATA/WMI, e o bloco NVMe precisa identificar os
+# indicadores como Health Log do dispositivo.
+$diskNat = [ordered]@{ index = 0; diskRef = 'device-0'; osDiskNumber = 0; friendlyName = 'Example NVMe'; mediaType = 'SSD'; busType = 'NVMe'; diskType = 'nvme'
+    healthStatus = 'Healthy'; operationalStatus = $null
+    reliability = [ordered]@{ coverage = 'available'; confidence = 'high'; sources = [ordered]@{ native = 'ok'; prediction = 'ok' }
+        metrics = [ordered]@{}; metricSources = [ordered]@{}; predictFailure = $false; predictionSource = 'native' }
+    smartNative = [ordered]@{ state = 'ok'; identity = 'verified'; metrics = [ordered]@{ temperatureC = 38 }; limitations = [ordered]@{} } }
+$cardNat = Get-FmpDiskReliabilityHtml $diskNat
+Assert-FmpTrue -Name 'cartao NVMe: bloco nativo identificado como Health Log do dispositivo' -Condition ($cardNat -match 'Health Log')
+Assert-FmpTrue -Name 'cartao NVMe: predicao nativa usa rotulo proprio (nao ATA/WMI)' -Condition ($cardNat -match 'leitura nativa do dispositivo')
+$diskWmi = [ordered]@{ index = 1; diskRef = 'device-1'; osDiskNumber = 1; friendlyName = 'Twin SSD'; mediaType = 'SSD'; busType = 'SATA'; diskType = 'sata_ssd'
+    healthStatus = 'Healthy'; operationalStatus = $null
+    reliability = [ordered]@{ coverage = 'partial'; confidence = 'medium'; sources = [ordered]@{ prediction = 'ok' }
+        metrics = [ordered]@{}; metricSources = [ordered]@{}; predictFailure = $true; predictionSource = 'wmi' }
+    smartNative = [ordered]@{ state = 'access_denied'; identity = 'device-number'; metrics = [ordered]@{}; limitations = [ordered]@{} } }
+$cardWmi = Get-FmpDiskReliabilityHtml $diskWmi
+Assert-FmpTrue -Name 'cartao SATA: predicao WMI mantem o rotulo do preditor ATA/WMI' -Condition ($cardWmi -match 'preditor ATA/WMI')
 
 
 # Volume / stress test: 2000 events x 2 logs + 300 startup + 300 apps + 200 processes

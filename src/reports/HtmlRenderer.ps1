@@ -90,6 +90,15 @@ function Get-FmpEsc {
     return ConvertTo-FmpHtmlText -Value $Value
 }
 
+function ConvertTo-FmpNoBreakIds {
+    # Keeps parenthesized numeric ids (event ids such as 4231) on one line:
+    # surrounding text may wrap anywhere (print layout), the id must not
+    # split mid-number. Input is already-escaped HTML.
+    param([string]$Html)
+    if ([string]::IsNullOrEmpty($Html)) { return $Html }
+    return ($Html -replace '\((\d{2,6})\)', '(<span class="nb">$1</span>)')
+}
+
 function Get-FmpNum {
     param([object]$Value, [int]$Decimals = 0)
     return Format-FmpNumber -Value $Value -Decimals $Decimals -Language $script:FmpLanguage
@@ -854,7 +863,11 @@ function Get-FmpDiskReliabilityHtml {
     $prediction = Get-FmpValue $r 'predictFailure'
     $predictState = 'unverified'
     if ($prediction -eq $true) { $predictState = 'yes' } elseif ($prediction -eq $false) { $predictState = 'no' }
-    [void]$sb.Append((Get-FmpKvRow (Get-FmpText 'report.storage.prediction') (Get-FmpText ('report.storage.prediction.' + $predictState))))
+    # A native device read and the legacy ATA/WMI predictor are different
+    # sources: the row label names the source that actually produced the value.
+    $predLabelKey = 'report.storage.prediction'
+    if ($predictState -ne 'unverified' -and [string](Get-FmpValue $r 'predictionSource') -eq 'native') { $predLabelKey = 'report.storage.prediction.native' }
+    [void]$sb.Append((Get-FmpKvRow (Get-FmpText $predLabelKey) (Get-FmpText ('report.storage.prediction.' + $predictState))))
     foreach ($metric in (Get-FmpEntries (Get-FmpValue $r 'metrics'))) {
         $key = [string]$metric.Key
         $source = [string](Get-FmpValue $r ('metricSources.' + $key))
@@ -871,7 +884,11 @@ function Get-FmpDiskReliabilityHtml {
         $snState = [string](Get-FmpValue $sn 'state')
         $snIdentity = [string](Get-FmpValue $sn 'identity')
         if ($snIdentity -eq '') { $snIdentity = 'unknown' }
-        [void]$sb.Append((Get-FmpKvRow (Get-FmpText 'report.storage.native.block') (Get-FmpText ('report.storage.native.state.' + $snState))))
+        # NVMe devices report the Health Log, not ATA SMART attributes: the
+        # block title names what the device actually returned.
+        $nativeBlockKey = 'report.storage.native.block'
+        if ([string](Get-FmpValue $Disk 'diskType') -eq 'nvme') { $nativeBlockKey = 'report.storage.native.blockNvme' }
+        [void]$sb.Append((Get-FmpKvRow (Get-FmpText $nativeBlockKey) (Get-FmpText ('report.storage.native.state.' + $snState))))
         [void]$sb.Append((Get-FmpKvRow (Get-FmpText 'report.storage.native.identityLabel') (Get-FmpText ('report.storage.native.identity.' + $snIdentity))))
         $snMetrics = Get-FmpValue $sn 'metrics'
         if ($null -ne $snMetrics) {
@@ -1215,8 +1232,13 @@ function Get-FmpAdvancedSectionHtml {
         [void]$sb.Append('<div class="scroll-x"><table class="data kvt"><tbody>')
         foreach ($p in (Get-FmpEntries -Data $defData)) {
             $v = $p.Value
-            if ($p.Key -match 'Date|End|Updated') { $v = Get-FmpShortDate -Iso $v }
-            [void]$sb.Append('<tr><th scope="row">' + (Get-FmpEsc $p.Key) + '</th><td>' + (ConvertTo-FmpCellText -Value $v -Key 'text') + '</td></tr>')
+            if ($p.Key -match 'Date|End|Updated' -and $null -ne $v) { $v = Get-FmpShortDate -Iso $v }
+            # A missing value (e.g. the signature age of a disabled product) is
+            # stated as unavailable - never as a zero or a placeholder number.
+            $cell = ''
+            if ($null -eq $v -or ([string]$v) -eq '') { $cell = '<span class="na">' + (Get-FmpEsc (Get-FmpText 'report.value.unavailable')) + '</span>' }
+            else { $cell = ConvertTo-FmpCellText -Value $v -Key 'text' }
+            [void]$sb.Append('<tr><th scope="row">' + (Get-FmpEsc $p.Key) + '</th><td>' + $cell + '</td></tr>')
         }
         [void]$sb.Append('</tbody></table></div>')
     }
@@ -1493,7 +1515,7 @@ function Get-FmpDiagnosisSectionHtml {
         $window = [string](Get-FmpValue $q 'window')
         $period = ''
         if ($window -in @('history', 'observation', 'snapshot')) { $period = ' <span class="evidence-period">' + (Get-FmpEsc (Get-FmpText ('report.diag.windowKind.' + $window))) + '</span>' }
-        [void]$sb.Append('<li>' + (Get-FmpDiagAnswerBadge -Answer ([string](Get-FmpValue $q 'answer'))) + ' <span>' + (Get-FmpEsc (Get-FmpValue $q 'text')) + $period + '</span></li>')
+        [void]$sb.Append('<li>' + (Get-FmpDiagAnswerBadge -Answer ([string](Get-FmpValue $q 'answer'))) + ' <span>' + (ConvertTo-FmpNoBreakIds (Get-FmpEsc (Get-FmpValue $q 'text'))) + $period + '</span></li>')
     }
     [void]$sb.Append('</ul>')
 
@@ -1508,12 +1530,12 @@ function Get-FmpDiagnosisSectionHtml {
         $cls = 'attention'
         if ((Get-FmpValue $k 'answer') -eq 'yes' -and (Get-FmpValue $k 'relevance') -eq 'high') { $cls = 'review_recommended' }
         [void]$sb.Append('<article class="finding ' + $cls + '" aria-labelledby="dx-' + $n + '"><div class="finding-head">' + (Get-FmpDiagAnswerBadge -Answer ([string](Get-FmpValue $k 'answer'))) + '<h3 id="dx-' + $n + '">' + (Get-FmpEsc (Get-FmpValue $k 'title')) + '</h3></div><dl>')
-        [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.observed')) + '</dt><dd>' + (Get-FmpEsc (Get-FmpValue $k 'observed')) + '</dd>')
+        [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.observed')) + '</dt><dd>' + (ConvertTo-FmpNoBreakIds (Get-FmpEsc (Get-FmpValue $k 'observed'))) + '</dd>')
         $hyp = Get-FmpValue $k 'hypothesis'
-        if (-not [string]::IsNullOrWhiteSpace([string]$hyp)) { [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.hypothesis')) + '</dt><dd>' + (Get-FmpEsc $hyp) + '</dd>') }
+        if (-not [string]::IsNullOrWhiteSpace([string]$hyp)) { [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.hypothesis')) + '</dt><dd>' + (ConvertTo-FmpNoBreakIds (Get-FmpEsc $hyp)) + '</dd>') }
         $sup = @(Get-FmpValue $k 'supporting' | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
-        if ($sup.Count -gt 0) { [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.supporting')) + '</dt><dd>' + (Get-FmpEsc ($sup -join ' ')) + '</dd>') }
-        [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.why')) + '</dt><dd>' + (Get-FmpEsc (Get-FmpValue $k 'why')) + '</dd>')
+        if ($sup.Count -gt 0) { [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.supporting')) + '</dt><dd>' + (ConvertTo-FmpNoBreakIds (Get-FmpEsc ($sup -join ' '))) + '</dd>') }
+        [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.why')) + '</dt><dd>' + (ConvertTo-FmpNoBreakIds (Get-FmpEsc (Get-FmpValue $k 'why'))) + '</dd>')
         [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.action')) + '</dt><dd>' + (Get-FmpEsc (Get-FmpValue $k 'whatToDo')) + '</dd>')
         $alts = @(Get-FmpValue $k 'alternatives')
         if ($alts.Count -gt 0) { [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.alternatives')) + '</dt><dd>' + (Get-FmpEsc ($alts -join ' ')) + '</dd>') }
@@ -1546,7 +1568,7 @@ function Get-FmpDiagnosisSectionHtml {
         [void]$sb.Append('<ul class="limits">')
         foreach ($q in @(Get-FmpValue $Dx 'questions')) {
             if ([string](Get-FmpValue $q 'answer') -in @('yes', 'no', 'partial')) { continue }
-            [void]$sb.Append('<li class="small">' + (Get-FmpEsc (Get-FmpValue $q 'text')) + '</li>')
+            [void]$sb.Append('<li class="small">' + (ConvertTo-FmpNoBreakIds (Get-FmpEsc (Get-FmpValue $q 'text'))) + '</li>')
         }
         [void]$sb.Append('</ul>')
     }

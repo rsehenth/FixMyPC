@@ -363,7 +363,8 @@ function Get-FmpStorageData {
                 healthStatus = Get-FmpCleanString (Get-FmpValue $d 'HealthStatus')
                 operationalStatus = if ($opRaw.Count -gt 0) { ($opRaw -join ',') } else { $null }
                 reliability = [ordered]@{ coverage = $coverage; confidence = $confidence; sources = $states
-                    metrics = $metrics; metricSources = $metricSources; predictFailure = $prediction['value'] }
+                    metrics = $metrics; metricSources = $metricSources; predictFailure = $prediction['value']
+                    predictionSource = $(if ($null -ne $prediction['value']) { $predictionSource } else { $null }) }
                 smartNative = $native
             })
         }
@@ -376,11 +377,10 @@ function Get-FmpStorageData {
         if ($smart.status -eq 'ok' -and $smart.checked -eq 0) { $smart.status = 'unknown' }
         $smartState = if ($smart.status -in @('empty', 'unknown') -or ($smart.status -eq 'ok' -and $smart.checked -lt $pdList.Count)) { 'unknown' } elseif ($smart.status -eq 'ok') { 'pass' } else { $smart.status }
         Add-FmpSubCheck -Ctx $ctx -Id 'storage.smart' -State $smartState -Detail @{ checked = $smart.checked }
-        if ($smartState -ne 'pass') { Add-FmpLimitation -Ctx $ctx -Key 'smart_unavailable' -DetailText 'Per-device failure prediction was unavailable or incomplete.' }
-        $ctx.data['smart'] = $smart
 
-        # Native consultative reads (device-opened, read-only IOCTLs): reported
-        # separately from the legacy WMI prediction, never as its substitute.
+        # Native consultative reads aggregated BEFORE the limitation decision:
+        # a valid native reading is a SMART source, so the generic "SMART
+        # unavailable" text must not claim that no source answered.
         $nativeOkCount = 0
         $nativeStates = New-Object System.Collections.Generic.List[string]
         foreach ($disk in $pdList) {
@@ -389,6 +389,19 @@ function Get-FmpStorageData {
             $nativeStates.Add([string](Get-FmpValue $sn 'state'))
             if ((Get-FmpValue $sn 'state') -in @('ok', 'partial')) { $nativeOkCount++ }
         }
+        if ($smartState -ne 'pass') {
+            if ($nativeOkCount -gt 0) {
+                Add-FmpLimitation -Ctx $ctx -Key 'smart_prediction_provider_unavailable' -Values @($smart.checked, $pdList.Count) `
+                    -DetailText 'Windows WMI/CIM failure prediction was unavailable or incomplete; native device readings remain available.'
+            }
+            else {
+                Add-FmpLimitation -Ctx $ctx -Key 'smart_unavailable' -DetailText 'Per-device failure prediction was unavailable or incomplete.'
+            }
+        }
+        $ctx.data['smart'] = $smart
+
+        # Native consultative reads (device-opened, read-only IOCTLs): reported
+        # separately from the legacy WMI prediction, never as its substitute.
         $nativeSubState = 'not_collected'
         if ($nativeStates.Count -gt 0) {
             if ($nativeOkCount -gt 0) { $nativeSubState = 'pass' }

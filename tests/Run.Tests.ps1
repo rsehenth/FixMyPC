@@ -183,6 +183,19 @@ Assert-FmpEqual -Name 'deviceId no sanitizado' -Expected '<DeviceId>' -Actual (G
 $origCmd = Get-FmpValue -Data $miniCopy -Path 'startup.items[0].command'
 Assert-FmpTrue -Name 'documento interno NAO e alterado pela sanitizacao' -Condition ($origCmd -like '*Segredo*')
 
+# Regressao (auditoria 2026-11-30): Sort-Object no PS 5.1 entrega strings
+# embrulhadas em PSObject (-is [pscustomobject] e true). O sanitizador nao
+# pode trata-las como objeto: cada comando virava @{Length=N} e o HTML
+# imprimia o nome do tipo OrderedDictionary na lista de comandos.
+$sortedCmds = @('Get-Volume', 'Get-CimInstance', 'Get-PhysicalDisk') | Sort-Object -Unique
+Assert-FmpTrue -Name 'pre-condicao: Sort-Object entrega string embrulhada em PSObject' -Condition ((@($sortedCmds)[0] -is [string]) -and (@($sortedCmds)[0] -is [pscustomobject]))
+$wrappedDoc = [ordered]@{ modules = @([ordered]@{ id = 'storage'; status = 'ok'; commands = $sortedCmds; errors = @(); limits = @() }) }
+$sanWrapped = ConvertTo-FmpSanitizedDiagnostic -Diagnostic $wrappedDoc
+$sanWrappedCmds = @(@($sanWrapped['modules'])[0]['commands'])
+Assert-FmpEqual -Name 'sanitizador mantem comandos embrulhados por Sort-Object como strings' -Expected 3 -Actual @($sanWrappedCmds | Where-Object { $_ -is [string] }).Count
+Assert-FmpEqual -Name 'sanitizador preserva os nomes de comando na ordem ordenada' -Expected 'Get-CimInstance|Get-PhysicalDisk|Get-Volume' -Actual ($sanWrappedCmds -join '|')
+Assert-FmpTrue -Name 'sanitizador nao converte comando em dicionario (Length)' -Condition (@($sanWrappedCmds | Where-Object { $_ -is [System.Collections.IDictionary] }).Count -eq 0)
+
 # =====================================================================
 Start-FmpSuite 'D. Analise e pontuacao - fixtures'
 
@@ -766,7 +779,7 @@ foreach ($file in @('Advanced.ps1', 'Events.ps1', 'Performance.ps1', 'Startup.ps
         if ($null -eq $resolved -or -not (Test-FmpLocaleKeyBoth ('limit.' + $resolved))) { $limitMissing.Add($file + ':' + $cmd.Extent.StartLineNumber) }
     }
 }
-Assert-FmpEqual -Name 'coletores: 30 pontos de limitacao (2.0: +1 Events, +2 Observation; Fase A: +2 Events, +2 Observation; 0.2.1: +1 Storage nativo)' -Expected 30 -Actual $limitSites
+Assert-FmpEqual -Name 'coletores: 31 pontos de limitacao (2.0: +1 Events, +2 Observation; Fase A: +2 Events, +2 Observation; 0.2.1: +1 Storage nativo; 0.2.2: +1 Storage provedor WMI/CIM)' -Expected 31 -Actual $limitSites
 Assert-FmpTrue -Name 'coletores: todo ponto resolve limit.<chave> nos dois idiomas' -Condition ($limitMissing.Count -eq 0) -Detail ($limitMissing -join ', ')
 
 # 3. Score limitations carry keys.

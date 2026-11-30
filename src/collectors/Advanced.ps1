@@ -120,7 +120,9 @@ function Get-FmpAdvancedData {
                         realTimeProtection   = $(if ($rt -is [bool]) { $rt } else { $null })
                         behaviorMonitor      = $(if ($bm -is [bool]) { $bm } else { $null })
                         signatureLastUpdated = Get-FmpParsedDate -Value (Get-FmpValue $mp 'AntivirusSignatureLastUpdated')
-                        signatureAgeDays     = ConvertTo-FmpNullableInt (Get-FmpValue $mp 'AntivirusSignatureAge')
+                        # 65535 (0xFFFF) is the WMI sentinel for "no signature age" (e.g. the Defender
+                        # service is disabled); presenting it as a real age would fabricate evidence.
+                        signatureAgeDays     = $(if ((ConvertTo-FmpNullableInt (Get-FmpValue $mp 'AntivirusSignatureAge')) -eq 65535) { $null } else { ConvertTo-FmpNullableInt (Get-FmpValue $mp 'AntivirusSignatureAge') })
                         quickScanEnd         = Get-FmpParsedDate -Value (Get-FmpValue $mp 'QuickScanEndTime')
                         fullScanEnd          = Get-FmpParsedDate -Value (Get-FmpValue $mp 'FullScanEndTime')
                     }
