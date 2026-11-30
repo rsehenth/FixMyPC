@@ -309,7 +309,7 @@ audit, asks the symptom, then runs `fixmypc.ps1 -Plan ...`, which collects
 nothing and prints the authorization request: mode, language, goal, data read,
 duration estimate, output folder, AI processing, "no repairs" and the exact
 command with a one-run `-ConsentToken`. The person answers once, in the chat;
-the agent then runs exactly that command.
+the agent then uses an authorized local Windows execution tool to run exactly that command. It reads the sanitized JSON and console output and reports the findings and HTML path in chat. Before generating a plan, the agent checks local execution capability and effective permissions. If unavailable or uncertain, it stops and recommends a compatible local session; manual execution is an optional alternative. Host-required approvals remain separate from chat consent; a missing extra approval interface alone does not prevent execution when policy permits it.
 
 **`-AcceptReadOnlyPolicy` does not prove that a human authorized the run.** An
 agent can add it without asking. Non-interactive real runs require the

@@ -321,7 +321,7 @@ Invocação: `/fixmypc audit` no Claude Code; `$fixmypc` (mais `audit` ou uma de
 boas-vindas, oferece a Auditoria Rápida ou Completa, pergunta o sintoma e executa `fixmypc.ps1 -Plan ...`, que não
 coleta nada e imprime o pedido de autorização: modo, idioma, objetivo, dados lidos, duração estimada, pasta de saída,
 processamento pela IA, "nenhum reparo" e o comando exato com um `-ConsentToken` de uso único. A pessoa responde uma
-vez, no chat; o agente executa exatamente esse comando.
+vez, no chat; o agente usa uma ferramenta autorizada de execu??o no Windows local para executar exatamente esse comando. Depois l? o JSON sanitizado e o console e apresenta os achados e o caminho do HTML no chat. Antes de gerar o plano, verifica a capacidade local e as permiss?es efetivas. Se n?o estiverem dispon?veis ou forem incertas, interrompe e recomenda uma sess?o local compat?vel; a execu??o manual ? alternativa opcional. Aprova??es exigidas pelo host s?o separadas do consentimento no chat; a aus?ncia de uma interface adicional, por si s?, n?o impede a execu??o permitida pela pol?tica.
 
 **`-AcceptReadOnlyPolicy` não prova que um humano autorizou a execução.** Um
 agente pode adicioná-lo sem perguntar. Uma execução real não interativa exige o `-ConsentToken` emitido pelo `-Plan`
