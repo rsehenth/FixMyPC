@@ -986,8 +986,9 @@ function Get-FmpSmartNativeSummaryHtml {
         $total++
         $sn = Get-FmpValue $disk 'smartNative'
         if ($null -eq $sn) { continue }
-        if ((Get-FmpValue $sn 'identity') -eq 'unverified') { continue }
+        if ((Get-FmpValue $sn 'identity') -notin @('verified', 'device-number')) { continue }
         if ((Get-FmpValue $sn 'state') -notin @('ok', 'partial')) { continue }
+        if ((Get-FmpEntries (Get-FmpValue $sn 'metrics')).Count -eq 0) { continue }
         $read++
         if ((Get-FmpValue $disk 'reliability.predictFailure') -eq $true -or
             [string](Get-FmpValue $sn 'attention') -in @('warning', 'critical')) { $signals = $true }
@@ -1005,6 +1006,8 @@ function Get-FmpSmartNativeSummaryHtml {
     $smart = Get-FmpValue $D 'storage.smart'
     $checked = 0
     if ($null -ne $smart) { $checked = ConvertTo-FmpNullableInt (Get-FmpValue $smart 'checked') }
+    $wmiChecked = ConvertTo-FmpNullableInt (Get-FmpValue $smart 'wmiChecked')
+    if ($null -ne $wmiChecked) { $checked = $wmiChecked }
     if ($null -eq $smart -or [string](Get-FmpValue $smart 'status') -ne 'ok' -or $checked -lt $total) {
         $parts += (Get-FmpText 'report.storage.smart.additionalUnavailable')
     }

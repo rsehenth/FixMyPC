@@ -645,6 +645,10 @@ $uvDoc = Get-FmpFourDiskDoc
 $uvDoc['storage']['physicalDisks'] = @((Get-FmpNativeDisk -Bus 'NVMe' -State 'ok' -Identity 'unverified' -Coverage 'partial'))
 $uvr = Invoke-FmpDx -Doc $uvDoc -Symptom 'slow'
 Assert-FmpEqual -Name 'identidade nao verificada nao conta como leitura obtida' -Expected 'partial_unknown' -Actual (Get-FmpQ $uvr.Dx 'storage_health')['answer']
+$emptyNative = Get-FmpFourDiskDoc
+$emptyNative['storage']['physicalDisks'] = @((Get-FmpNativeDisk -Bus 'NVMe' -State 'partial' -Identity 'device-number' -Metrics ([ordered]@{}) -Coverage 'partial'))
+$emptyDx = Invoke-FmpDx -Doc $emptyNative -Symptom 'slow'
+Assert-FmpEqual -Name 'estado parcial sem metricas nao confirma leitura nativa' -Expected 'partial_unknown' -Actual (Get-FmpQ $emptyDx.Dx 'storage_health')['answer']
 $noSn = Invoke-FmpDx -Doc (Get-FmpFixtureDoc 'diag-healthy-full.json') -Symptom 'slow'
 $noSnHtml = [System.Net.WebUtility]::HtmlDecode((Get-FmpRenderHtml -Sanitized $noSn.Sanitized -Lang 'pt-BR'))
 Assert-FmpTrue -Name 'sem leitura nativa: resumo derivado de SMART nativo nao aparece' -Condition (-not $noSnHtml.Contains('forneceram dados SMART nativos'))

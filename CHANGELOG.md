@@ -1,21 +1,23 @@
 # Changelog
 
-## Unreleased - post-audit maintenance (0.2.2-preview candidate)
+## 0.2.2-preview - candidate (unreleased)
 
 Fixes proven by the 2026-11-30 full physical audit (four disks, native SMART
 readings working, Defender disabled with a third-party antivirus registered).
 No collector protocol, scoring rule or the native SMART reader changed.
 
 ### Fixed
+- JSON Schema accepts null prediction sources while rejecting unknown values. WMI prediction coverage is tracked separately from native SMART coverage, which counts only attributable device metrics. Partial coverage and unverified health are stated in PT-BR and English.
+- The distribution manifest classifies `.gitattributes` and excludes the local literal `$null` file; `.gitignore` prevents accidental staging.
 - The limitations section no longer claims "SMART indisponível nesta execução"
   when a valid SMART source answered. The storage module records that generic
   limitation only when no source is available; when the consultative native
   readings returned data, the limitation names the actual gap — the legacy
   WMI/CIM failure prediction (`MSStorageDriver_FailurePredictStatus`) being
   unavailable or incomplete — with the per-run device coverage
-  (`limit.smart_prediction_provider_unavailable`, values {checked}/{inventory}).
-  The scored `storage.smart` sub-check, the diagnosis and the health score are
-  unchanged.
+  (`limit.smart_prediction_provider_unavailable`, values {native devices}/{inventory}).
+  The scored `storage.smart` sub-check and the health score are unchanged;
+  diagnosis coverage counts only attributable native metrics.
 - The methodology page rendered `System.Collections.Specialized.OrderedDictionary`
   instead of the Storage module's static command inventory. `Sort-Object -Unique`
   (used to merge the `Storage.ps1` + `StorageSmart.ps1` inventories) wraps its
@@ -34,6 +36,7 @@ No collector protocol, scoring rule or the native SMART reader changed.
   every missing field (dates included) instead of a bare dash.
 
 ### Changed
+- `.gitattributes` preserves LF in the hash-pinned native SMART shim on checkout.
 - The disk card names the source behind a failure prediction: the legacy
   ATA/WMI predictor ("Previsão de falha (preditor ATA/WMI)") versus the
   consultative native device read ("leitura nativa do dispositivo"), via the new

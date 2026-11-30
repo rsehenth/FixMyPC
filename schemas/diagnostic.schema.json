@@ -228,7 +228,7 @@
                   "coverage": { "enum": ["available", "partial", "unavailable"] },
                   "confidence": { "enum": ["high", "medium", "low"] },
                   "predictFailure": { "type": ["boolean", "null"] },
-                  "predictionSource": { "type": ["string", "null"], "enum": ["wmi", "native"], "description": "Which source produced predictFailure: the legacy ATA/WMI predictor or the consultative native device read." },
+                  "predictionSource": { "type": ["string", "null"], "enum": ["wmi", "native", null], "description": "Which source produced predictFailure: the legacy ATA/WMI predictor or the consultative native device read." },
                   "sources": { "type": "object", "additionalProperties": { "type": "string" } },
                   "metrics": { "type": "object", "additionalProperties": { "type": "number" } },
                   "metricSources": { "type": "object", "additionalProperties": { "enum": ["counters", "association", "native"] } }
@@ -259,6 +259,7 @@
           "type": ["object", "null"],
           "additionalProperties": true,
           "properties": {
+            "wmiChecked": { "type": "integer", "minimum": 0, "description": "Number of inventory disks with an attributed WMI failure prediction; checked retains its combined-source meaning." },
             "status": { "enum": ["ok", "empty", "unknown", "access_denied", "unsupported", "error"] },
             "items": {
               "type": "array",

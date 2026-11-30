@@ -779,7 +779,7 @@ foreach ($file in @('Advanced.ps1', 'Events.ps1', 'Performance.ps1', 'Startup.ps
         if ($null -eq $resolved -or -not (Test-FmpLocaleKeyBoth ('limit.' + $resolved))) { $limitMissing.Add($file + ':' + $cmd.Extent.StartLineNumber) }
     }
 }
-Assert-FmpEqual -Name 'coletores: 31 pontos de limitacao (2.0: +1 Events, +2 Observation; Fase A: +2 Events, +2 Observation; 0.2.1: +1 Storage nativo; 0.2.2: +1 Storage provedor WMI/CIM)' -Expected 31 -Actual $limitSites
+Assert-FmpEqual -Name 'coletores: 32 pontos de limitacao' -Expected 32 -Actual $limitSites
 Assert-FmpTrue -Name 'coletores: todo ponto resolve limit.<chave> nos dois idiomas' -Condition ($limitMissing.Count -eq 0) -Detail ($limitMissing -join ', ')
 
 # 3. Score limitations carry keys.

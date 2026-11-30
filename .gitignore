@@ -91,6 +91,7 @@ npm-debug.log*
 .npm/
 
 # --- Temporary, scratch and backup files ---
+/$null
 tmp/
 temp/
 scratch/

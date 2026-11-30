@@ -249,6 +249,7 @@ function Get-FmpStorageData {
         $predictors = Get-FmpStoragePredictors -HasPhysicalDisks ($pds.Count -gt 0)
         $pdList = New-Object System.Collections.Generic.List[object]
         $predictions = New-Object System.Collections.Generic.List[object]
+        $wmiChecked = 0
         $idCounts = @{}
         foreach ($d in $pds) {
             $number = ConvertTo-FmpNullableInt (Get-FmpValue $d 'DeviceId')
@@ -315,6 +316,7 @@ function Get-FmpStorageData {
             }
             $missing = @($expected | Where-Object { -not $metrics.Contains($_) })
 
+            if ($null -ne $prediction['value']) { $wmiChecked++ }
             # ---- Native consultative SMART reads (no elevation) ----
             # The device is opened with zero desired access and only read-only
             # IOCTLs are issued (src\common\SmartNative.ps1). Identity is
@@ -372,7 +374,7 @@ function Get-FmpStorageData {
 
         # Keep the scored failure-prediction check distinct from the reliability counters.
         $smart = [ordered]@{ status = $predictors['state']; checked = $predictions.Count; items = $predictions.ToArray()
-            source = 'MSStorageDriver_FailurePredictStatus'; identityState = $predictors['identityState']
+            source = 'MSStorageDriver_FailurePredictStatus'; identityState = $predictors['identityState']; wmiChecked = $wmiChecked
             inventoryCount = $pdList.Count; truncatedReliability = ($pds.Count -gt 16) }
         if ($smart.status -eq 'ok' -and $smart.checked -eq 0) { $smart.status = 'unknown' }
         $smartState = if ($smart.status -in @('empty', 'unknown') -or ($smart.status -eq 'ok' -and $smart.checked -lt $pdList.Count)) { 'unknown' } elseif ($smart.status -eq 'ok') { 'pass' } else { $smart.status }
@@ -387,16 +389,21 @@ function Get-FmpStorageData {
             $sn = Get-FmpValue $disk 'smartNative'
             if ($null -eq $sn) { continue }
             $nativeStates.Add([string](Get-FmpValue $sn 'state'))
-            if ((Get-FmpValue $sn 'state') -in @('ok', 'partial')) { $nativeOkCount++ }
+            if ((Get-FmpValue $sn 'state') -in @('ok', 'partial') -and
+                (Get-FmpValue $sn 'identity') -in @('verified', 'device-number') -and
+                (Get-FmpEntries (Get-FmpValue $sn 'metrics')).Count -gt 0) { $nativeOkCount++ }
         }
-        if ($smartState -ne 'pass') {
-            if ($nativeOkCount -gt 0) {
-                Add-FmpLimitation -Ctx $ctx -Key 'smart_prediction_provider_unavailable' -Values @($smart.checked, $pdList.Count) `
-                    -DetailText 'Windows WMI/CIM failure prediction was unavailable or incomplete; native device readings remain available.'
+        if ($predictors['state'] -ne 'ok' -or $wmiChecked -lt $pdList.Count) {
+            if ($nativeOkCount -gt 0 -or $wmiChecked -gt 0) {
+                Add-FmpLimitation -Ctx $ctx -Key 'smart_prediction_provider_unavailable' -Values @($nativeOkCount, $pdList.Count) `
+                    -DetailText 'Windows WMI/CIM failure prediction was unavailable or incomplete; native metric and inventory counts are recorded separately.'
             }
-            else {
+            elseif ($smartState -ne 'pass') {
                 Add-FmpLimitation -Ctx $ctx -Key 'smart_unavailable' -DetailText 'Per-device failure prediction was unavailable or incomplete.'
             }
+        }
+        if ($nativeOkCount -gt 0 -and $nativeOkCount -lt $pdList.Count -and $predictors['state'] -eq 'ok' -and $wmiChecked -eq $pdList.Count) {
+            Add-FmpLimitation -Ctx $ctx -Key 'native_smart_partial' -Values @($nativeOkCount, $pdList.Count) -DetailText 'Native SMART data is available for only part of the inventory.'
         }
         $ctx.data['smart'] = $smart
 

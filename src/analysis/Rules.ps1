@@ -25,6 +25,7 @@ $script:FmpRuleLimitationKeys = @{
     'OS edition unavailable' = 'lim.os_edition_unavailable'
     'SMART data not collected' = 'lim.smart_not_collected'
     'SMART unavailable: health cannot be confirmed nor denied from this data' = 'lim.smart_unavailable'
+    'WMI failure prediction unavailable: health cannot be confirmed nor denied from this data' = 'lim.smart_unavailable'
     'Windows display version (e.g. 22H2) unavailable; support state cannot be determined locally' = 'lim.display_version_unavailable'
     'a long list is not a fault by itself; review only if boot time matters to you' = 'lim.startup_long_list'
     'a missing signature is common in legitimate tools; it is NOT evidence of malware' = 'lim.unsigned_not_malware'
@@ -239,7 +240,7 @@ function Test-FmpRule_storage_smart_predict_failure {
     if ($null -eq $smart) { return @{ State = 'unknown'; Limitations = @('SMART data not collected') } }
     $status = Get-FmpValue -Data $smart -Path 'status'
     if ($status -ne 'ok') {
-        return @{ State = (Get-FmpEvidenceState $status); Limitations = @('SMART unavailable: health cannot be confirmed nor denied from this data') }
+        return @{ State = (Get-FmpEvidenceState $status); Limitations = @('WMI failure prediction unavailable: health cannot be confirmed nor denied from this data') }
     }
     $items = Get-FmpValue -Data $smart -Path 'items'
     if ($null -eq $items -or @($items).Count -eq 0) {

@@ -577,7 +577,7 @@ Assert-FmpTrue -Name 'Native limitation recorded for every-disk failure is absen
 Assert-FmpTrue -Name 'Native readings: generic smart_unavailable limitation is absent' -Condition (@(Get-FmpValue $stNative.Output 'limits' | Where-Object { (Get-FmpValue $_ 'key') -eq 'smart_unavailable' }).Count -eq 0)
 $provLim = @(Get-FmpValue $stNative.Output 'limits' | Where-Object { (Get-FmpValue $_ 'key') -eq 'smart_prediction_provider_unavailable' })
 Assert-FmpEqual -Name 'Native readings: WMI/CIM provider limitation is recorded once' -Expected 1 -Actual $provLim.Count
-Assert-FmpEqual -Name 'Provider limitation records prediction coverage (checked/inventory)' -Expected '1/3' -Actual ('{0}/{1}' -f (Get-FmpValue $provLim[0] 'values[0]'), (Get-FmpValue $provLim[0] 'values[1]'))
+Assert-FmpEqual -Name 'Provider limitation records native coverage (devices/inventory)' -Expected '2/3' -Actual ('{0}/{1}' -f (Get-FmpValue $provLim[0] 'values[0]'), (Get-FmpValue $provLim[0] 'values[1]'))
 Assert-FmpEqual -Name 'Prediction provenance stays with its source (wmi)' -Expected 'wmi' -Actual (Get-FmpValue $pdn[2] 'reliability.predictionSource')
 
 # Variante da auditoria: predicao WMI negada por completo, leitura nativa OK.
@@ -591,7 +591,7 @@ $stDen2 = Invoke-FmpIsolatedCollector -CollectorFile 'Storage.ps1' -MockScript $
 Assert-FmpEqual -Name 'WMI denied: smart subcheck stays access_denied (scoring unchanged)' -Expected 'access_denied' -Actual (Get-FmpSubCheckState $stDen2.Output 'storage.smart')
 Assert-FmpTrue -Name 'WMI denied with native readings: no generic smart_unavailable' -Condition (@(Get-FmpValue $stDen2.Output 'limits' | Where-Object { (Get-FmpValue $_ 'key') -eq 'smart_unavailable' }).Count -eq 0)
 $provLim2 = @(Get-FmpValue $stDen2.Output 'limits' | Where-Object { (Get-FmpValue $_ 'key') -eq 'smart_prediction_provider_unavailable' })
-Assert-FmpEqual -Name 'WMI denied: provider limitation coverage is 1/3 (native prediction counted)' -Expected '1/3' -Actual ('{0}/{1}' -f (Get-FmpValue $provLim2[0] 'values[0]'), (Get-FmpValue $provLim2[0] 'values[1]'))
+Assert-FmpEqual -Name 'WMI denied: provider limitation records native coverage 2/3' -Expected '2/3' -Actual ('{0}/{1}' -f (Get-FmpValue $provLim2[0] 'values[0]'), (Get-FmpValue $provLim2[0] 'values[1]'))
 Assert-FmpTrue -Name 'WMI denied: native readings keep native subcheck passing' -Condition ((Get-FmpSubCheckState $stDen2.Output 'storage.smartNative') -eq 'pass')
 Assert-FmpEqual -Name 'Prediction provenance from the native read (native)' -Expected 'native' -Actual (Get-FmpValue @($stDen2.Output.data.physicalDisks)[2] 'reliability.predictionSource')
 
@@ -1051,7 +1051,7 @@ $diagLim = Merge-FmpDiagnostics -Modules @($mStLim) -RunMeta $e2eMeta
 $sanLim = ConvertTo-FmpSanitizedDiagnostic -Diagnostic $diagLim
 $htmlLim = Get-FmpHtmlReportText -Diagnostic $sanLim -Synthetic:$true -RedactionCount (Get-FmpRedactionCount)
 Assert-FmpTrue -Name 'limitacoes HTML: sem a frase generica de SMART indisponivel com nativo valido' -Condition ($htmlLim -notmatch 'SMART indispon&#237;vel nesta execu&#231;&#227;o|SMART unavailable in this run')
-Assert-FmpTrue -Name 'limitacoes HTML: limitacao do provedor WMI/CIM localizada com cobertura' -Condition ($htmlLim -match 'previs&#227;o de falha do Windows via WMI/CIM ficou indispon&#237;vel[^<]*\(1 de 3 dispositivos\)|WMI/CIM failure prediction was unavailable[^<]*\(1 of 3 devices\)')
+Assert-FmpTrue -Name 'limitacoes HTML: cobertura nativa e limitacao WMI/CIM localizadas' -Condition ($htmlLim -match 'SMART nativo forneceu m&#233;tricas em 2 de 3 discos[^<]*WMI/CIM|Native SMART provided metrics for 2 of 3 identified disks[^<]*WMI/CIM')
 
 # Regressao (auditoria 2026-11-30): IDs de eventos como 4231/4266 nao podem
 # quebrar no meio do numero quando o texto circundante permite quebra.

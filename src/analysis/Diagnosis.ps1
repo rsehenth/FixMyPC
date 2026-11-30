@@ -326,8 +326,9 @@ function Get-FmpDiagStorageHistoryQuestions {
         $nativeTotal++
         $sn = Get-FmpValue $disk 'smartNative'
         if ($null -eq $sn) { continue }
-        if ((Get-FmpValue $sn 'identity') -eq 'unverified') { continue }
+        if ((Get-FmpValue $sn 'identity') -notin @('verified', 'device-number')) { continue }
         if ((Get-FmpValue $sn 'state') -notin @('ok', 'partial')) { continue }
+        if ((Get-FmpEntries (Get-FmpValue $sn 'metrics')).Count -eq 0) { continue }
         $nativeRead++
         if ([string](Get-FmpValue $disk 'busType') -eq 'NVMe') { $nativeNvme++ }
     }
