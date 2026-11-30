@@ -12,7 +12,10 @@ param([string]$Root = (Split-Path -Parent $PSScriptRoot))
 $ErrorActionPreference = 'Stop'
 $m = Get-Content -LiteralPath (Join-Path $Root 'distribution-manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $rootFull = (Resolve-Path -LiteralPath $Root).Path.TrimEnd('\')
-$files = @(Get-ChildItem -LiteralPath $rootFull -Recurse -File -Force | Where-Object { $_.FullName -notmatch '\\\.git\\' } |
+$gitRoot = Join-Path $rootFull '.git'
+$files = @(Get-ChildItem -LiteralPath $rootFull -Recurse -File -Force | Where-Object {
+    $_.FullName -ne $gitRoot -and -not $_.FullName.StartsWith($gitRoot + '\', [System.StringComparison]::OrdinalIgnoreCase)
+} |
     ForEach-Object { @{ rel = $_.FullName.Substring($rootFull.Length + 1).Replace('\', '/'); len = $_.Length } })
 $fail = 0
 function Test-Match { param([string]$Rel, [object[]]$Patterns) foreach ($p in $Patterns) { if ($Rel -like $p) { return $true } } return $false }
@@ -26,6 +29,7 @@ foreach ($g in $groups.Keys) {
 }
 $sizes = @{ runtime = 0; development = 0; neverShip = 0 }
 foreach ($f in $files) {
+    if ($f.rel -match '(^|/)\.git(/|$)') { Write-Host ('FAIL  nested Git metadata is not distributable: ' + $f.rel); $fail++; continue }
     $hit = @($groups.Keys | Where-Object { Test-Match -Rel $f.rel -Patterns $groups[$_] })
     if ($hit.Count -eq 0) { Write-Host ('FAIL  unclassified file: ' + $f.rel); $fail++; continue }
     if ($hit.Count -gt 1) { Write-Host ('FAIL  file in more than one group (' + ($hit -join ',') + '): ' + $f.rel); $fail++; continue }
