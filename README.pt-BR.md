@@ -57,7 +57,7 @@ auditoria de segurança nem substituto de um diagnóstico profissional.
 | Item | Situação |
 |---|---|
 | Código-fonte | Publicado neste repositório sob a Licença MIT |
-| Desenvolvimento | **FIX MY PC 2.0 concluído** (Fases A, B e C), aprovado para **uso pessoal supervisionado, com ressalvas** (versão da ferramenta 0.2.0-preview) |
+| Desenvolvimento | **FIX MY PC 2.0 concluído** (Fases A, B e C), aprovado para **uso pessoal supervisionado, com ressalvas** (versão da ferramenta 0.2.1-preview) |
 | Modo Simples | Validado em uma execução supervisionada no Windows 11 Enterprise com Windows PowerShell 5.1 |
 | Modo Completo (2.0) | Auditorias reais `standard` e `deep` concluídas em VM Windows 11 supervisionada com permissões de usuário comum. Veredito **aprovado com ressalvas**. A validação em hardware físico está pendente |
 | Windows 10, PowerShell 7 | Não validados e não suportados |
@@ -117,7 +117,7 @@ Consentimento  →  Coleta somente leitura  →  Análise determinística  →  
 | Eventos | Logs System e Application (Erro e Crítico, últimos 7 dias): eventos críticos recorrentes, concentração de erros, erros de hardware WHEA, desligamentos inesperados, bug checks |
 | Desempenho | Amostras curtas de CPU, memória e memória comprometida. No Modo Completo, há uma janela de observação de CPU, memória, discos e processos |
 | Inicialização | Entradas Run/RunOnce, pastas Inicializar, tarefas agendadas de logon e serviços automáticos, listados e nunca executados |
-| Armazenamento | Espaço livre, saúde do disco informada pelo Windows, status de previsão de falha SMART, eventos de erro de armazenamento |
+| Armazenamento | Espaço livre, estado do disco informado pelo Windows, contadores de confiabilidade e previsão de falha SMART legada quando disponíveis, eventos de erro de armazenamento |
 | Avançado (somente Modo Completo) | Dispositivos com código de problema, status do Windows Defender, aplicativos instalados a partir de fontes passivas do registro, indicadores de reinício pendente, recência de hotfixes, eventos de Segurança quando acessíveis |
 | Investigações adaptativas (somente Modo Completo) | Eventos do driver gráfico, uso de GPU e VRAM, relatórios de falha do Windows sem duplicatas, uso de portas TCP, serviços do `svchost`, associação de eventos a discos e confiabilidade do armazenamento quando houver gatilho, autorização e suporte |
 

@@ -54,7 +54,7 @@ function Start-FmpSuite {
 
 $script:BlockedCmdlets = @(
     'Get-CimInstance', 'Get-WinEvent', 'Get-Process', 'Get-Volume',
-    'Get-PhysicalDisk', 'Get-ScheduledTask', 'Get-MpComputerStatus',
+    'Get-PhysicalDisk', 'Get-StorageReliabilityCounter', 'Get-ScheduledTask', 'Get-MpComputerStatus',
     'Get-HotFix', 'Get-ItemProperty', 'Get-ItemPropertyValue',
     'Get-Item', 'Get-ChildItem', 'Test-Path', 'Resolve-Path',
     'Start-Sleep', 'Get-Date', 'Get-Service', 'Get-WmiObject',
@@ -339,12 +339,30 @@ function Get-Volume {
 function Get-PhysicalDisk {
     param($ErrorAction)
     return @(
-        [pscustomobject]@{ DeviceId = '0'; FriendlyName = 'NVMe Drive'; MediaType = 'SSD'; BusType = 'NVMe'; HealthStatus = 'Healthy'; OperationalStatus = 'OK'; Size = 256GB },
-        [pscustomobject]@{ DeviceId = '1'; FriendlyName = 'Virtual VHD'; MediaType = 'Unspecified'; BusType = 'File Backed Virtual'; HealthStatus = 'Healthy'; OperationalStatus = 'OK'; Size = 50GB }
+        [pscustomobject]@{ DeviceId = '0'; FriendlyName = 'Example NVMe'; MediaType = 'SSD'; BusType = 'NVMe'; HealthStatus = 'Healthy'; SerialNumber = 'SYNTH-NVME'; Size = 256GB },
+        [pscustomobject]@{ DeviceId = '1'; FriendlyName = 'Twin SSD'; MediaType = 'SSD'; BusType = 'SATA'; HealthStatus = 'Healthy'; SerialNumber = 'SYNTH-SATA-A'; Size = 2TB },
+        [pscustomobject]@{ DeviceId = '2'; FriendlyName = 'Twin SSD'; MediaType = 'SSD'; BusType = 'SATA'; HealthStatus = 'Healthy'; SerialNumber = 'SYNTH-SATA-B'; Size = 2TB },
+        [pscustomobject]@{ DeviceId = '3'; FriendlyName = 'Example HDD'; MediaType = 'HDD'; BusType = 'SATA'; HealthStatus = 'Healthy'; SerialNumber = 'SYNTH-HDD'; Size = 8TB }
     )
 }
+function Get-StorageReliabilityCounter {
+    param($PhysicalDisk, $ErrorAction)
+    switch ($PhysicalDisk.DeviceId) {
+        '0' { return [pscustomobject]@{ Temperature = 38; PowerOnHours = 0; Wear = 0; ReadErrorsUncorrected = 0; WriteErrorsUncorrected = 0 } }
+        '1' { throw [System.UnauthorizedAccessException]::new('denied') }
+        '2' { return [pscustomobject]@{ Temperature = 35; PowerOnHours = 47; ReadErrorsTotal = 0 } }
+        '3' { throw [System.UnauthorizedAccessException]::new('denied') }
+    }
+}
+function Get-CimAssociatedInstance {
+    param($InputObject, $Association, $ResultClassName, $OperationTimeoutSec, $ErrorAction)
+    switch ($InputObject.DeviceId) {
+        '1' { return [pscustomobject]@{ Temperature = 37; PowerOnHours = 77; Wear = 4; ReadErrorsUncorrected = 0; WriteErrorsUncorrected = 0 } }
+        '3' { throw [System.UnauthorizedAccessException]::new('denied') }
+    }
+}
 function Get-CimInstance {
-    param([string]$ClassName, [string]$Namespace, [string]$Filter, [int]$OperationTimeoutSec, $ErrorAction)
+    param([string]$ClassName, [string]$Namespace, [string]$Filter, [string[]]$Property, [int]$OperationTimeoutSec, $ErrorAction)
     switch ($ClassName) {
         'Win32_LogicalDisk' {
             return @(
@@ -365,8 +383,17 @@ function Get-CimInstance {
             })
         }
         'MSStorageDriver_FailurePredictStatus' {
-            # Missing Reason property on SMART object!
-            return @([pscustomobject]@{ PredictFailure = $false; Active = $true })
+            # The second identically named SSD predicts failure. The first is checked and clear.
+            return @(
+                [pscustomobject]@{ InstanceName = 'SYNTH-PNP-A_0'; PredictFailure = $false; Active = $true },
+                [pscustomobject]@{ InstanceName = 'SYNTH-PNP-B_0'; PredictFailure = $true; Active = $true; Reason = 7 }
+            )
+        }
+        'Win32_DiskDrive' {
+            return @(
+                [pscustomobject]@{ Index = 2; PNPDeviceID = 'SYNTH-PNP-A'; SerialNumber = 'SYNTH-SATA-A' },
+                [pscustomobject]@{ Index = 1; PNPDeviceID = 'SYNTH-PNP-B'; SerialNumber = 'SYNTH-SATA-B' }
+            )
         }
     }
 }
@@ -374,7 +401,14 @@ function Get-CimInstance {
 $stEdge = Invoke-FmpIsolatedCollector -CollectorFile 'Storage.ps1' -MockScript $storageEdgeMock -InvocationScript 'Get-FmpStorageData'
 Assert-FmpTrue -Name 'Storage edge executed without escape' -Condition (-not $stEdge.Threw -and $null -eq $stEdge.Escape)
 Assert-FmpTrue -Name 'Storage zero-size volume has null freePct' -Condition ($stEdge.Output.data.volumes[1].freePct -eq $null)
-Assert-FmpEqual -Name 'Storage SMART missing Reason does not fail SMART subcheck' -Expected 'pass' -Actual (Get-FmpSubCheckState $stEdge.Output 'storage.smart')
+$pd = @($stEdge.Output.data.physicalDisks)
+Assert-FmpEqual -Name 'Storage failure prediction cannot pass for an incomplete inventory' -Expected 'unknown' -Actual (Get-FmpSubCheckState $stEdge.Output 'storage.smart')
+Assert-FmpTrue -Name 'NVMe: complete expected counters preserve true zero values' -Condition ($pd[0].diskType -eq 'nvme' -and $pd[0].reliability.coverage -eq 'available' -and $pd[0].reliability.metrics.Wear -eq 0 -and $pd[0].reliability.metrics.PowerOnHours -eq 0)
+Assert-FmpTrue -Name 'Identical SATA names have distinct references and exactly matched predictions' -Condition ($pd[1].diskType -eq 'sata_ssd' -and $pd[1].diskRef -ne $pd[2].diskRef -and $pd[1].reliability.predictFailure -eq $false -and $pd[2].reliability.predictFailure -eq $true -and $pd[1].osDiskNumber -eq 2)
+Assert-FmpTrue -Name 'CIM fallback recovers a denied cmdlet independently for this disk' -Condition ($pd[1].reliability.sources.counters -eq 'access_denied' -and $pd[1].reliability.sources.association -eq 'ok' -and $pd[1].reliability.metricSources.Temperature -eq 'association' -and $pd[1].reliability.coverage -eq 'available')
+Assert-FmpTrue -Name 'Missing wear is absent and partial while zero errors are retained' -Condition ($pd[2].reliability.coverage -eq 'partial' -and -not $pd[2].reliability.metrics.Contains('Wear') -and $pd[2].reliability.metrics.ReadErrorsTotal -eq 0)
+Assert-FmpTrue -Name 'HDD Windows health does not hide denied sources or manufacture prediction' -Condition ($pd[3].diskType -eq 'hdd' -and $pd[3].healthStatus -eq 'Healthy' -and $pd[3].reliability.coverage -eq 'unavailable' -and $pd[3].reliability.sources.association -eq 'access_denied' -and $null -eq $pd[3].reliability.predictFailure)
+Assert-FmpTrue -Name 'Storage identifiers used for matching never leave the collector' -Condition ((ConvertTo-FmpJsonText -Data $stEdge.Output) -notmatch 'SYNTH-(NVME|SATA|PNP|HDD)')
 Assert-FmpTrue -Name 'Storage unlettered Warning volume is captured (not dropped or NUL-char keyed)' -Condition (@(Get-FmpValue $stEdge.Output 'data.volumes' | Where-Object { $_.healthStatus -eq 'Warning' }).Count -eq 1) -Detail (ConvertTo-FmpJsonText @{ vols = $stEdge.Output.data.volumes; errs = $stEdge.Output.errors })
 Assert-FmpTrue -Name 'Storage maps volume C: to physical disk index 0' -Condition (@(Get-FmpValue $stEdge.Output 'data.volumes[0].physicalDiskIndices') -contains 0)
 
@@ -988,6 +1022,7 @@ Assert-FmpTrue -Name 'PID reuse separates lifetimes, a changing suffix preserves
 Start-FmpSuite '9. Events 2.0: boot history (by field name), Kernel-Power 41 context, access denied'
 # =====================================================================
 $bootMock = @'
+$script:BootCase = ''
 function Get-Date { return [DateTime]::new(2026, 11, 20, 12, 0, 0, [DateTimeKind]::Utc) }
 function New-FmpMockEvent([int]$Id, [datetime]$At, [string]$Xml, [int]$Level = 4) {
     $o = [pscustomobject]@{ Id = $Id; Level = $Level; TimeCreated = $At; RecordId = [Guid]::NewGuid().ToString() }
@@ -995,9 +1030,15 @@ function New-FmpMockEvent([int]$Id, [datetime]$At, [string]$Xml, [int]$Level = 4
     return $o
 }
 function Get-WinEvent {
-    param([hashtable]$FilterHashtable, [int]$MaxEvents, $ErrorAction)
+    param([hashtable]$FilterHashtable, [string]$ListLog, [int]$MaxEvents, $ErrorAction)
+    if ($ListLog) {
+        if ($script:BootCase -eq 'missing') { return }
+        return @{ IsEnabled = ($script:BootCase -ne 'disabled') }
+    }
     if ($FilterHashtable.LogName -eq 'Microsoft-Windows-Diagnostics-Performance/Operational') {
         if ($env:FMP_BOOT_DENIED) { throw (New-Object System.UnauthorizedAccessException('Access is denied')) }
+        if ($script:BootCase -eq 'error') { throw 'example query failure' }
+        if ($script:BootCase -eq 'empty') { return }
         $b = "<Event><EventData><Data Name='BootTsVersion'>2</Data><Data Name='BootTime'>95000</Data><Data Name='MainPathBootTime'>70000</Data><Data Name='BootPostBootTime'>25000</Data><Data Name='BootIsDegradation'>true</Data><Data Name='BootIsRebootAfterInstall'>false</Data><Data Name='BootNumStartupApps'>12</Data></EventData></Event>"
         $a = "<Event><EventData><Data Name='Name'>C:\Program Files\Example\updater.exe</Data><Data Name='FriendlyName'>Example Updater</Data><Data Name='TotalTime'>21000</Data><Data Name='DegradationTime'>18000</Data></EventData></Event>"
         return @((New-FmpMockEvent 100 ([DateTime]::new(2026, 11, 18, 7, 0, 0)) $b 3), (New-FmpMockEvent 101 ([DateTime]::new(2026, 11, 18, 7, 0, 1)) $a), (New-FmpMockEvent 101 ([DateTime]::new(2026, 11, 10, 7, 0, 1)) $a))
@@ -1015,6 +1056,7 @@ $bt = Invoke-FmpIsolatedCollector -CollectorFile 'Events.ps1' -MockScript $bootM
 Assert-FmpTrue -Name 'Boot history collector ran without escape' -Condition (-not $bt.Threw -and $null -eq $bt.Escape) -Detail ([string]$bt.Error)
 $bp = $bt.Output.data.bootPerformance
 Assert-FmpEqual -Name 'Boot history status ok' -Expected 'ok' -Actual $bp.status
+Assert-FmpEqual -Name 'One timed boot cannot establish a pattern' -Expected 'insufficient' -Actual $bp.detail
 Assert-FmpEqual -Name 'BootTime parsed by field name (95 s)' -Expected 95000.0 -Actual ([double]@($bp.boots)[0].bootMs)
 Assert-FmpEqual -Name 'MainPath parsed (70 s)' -Expected 70000.0 -Actual ([double]@($bp.boots)[0].mainPathMs)
 Assert-FmpTrue -Name 'Degradation flag parsed' -Condition (@($bp.boots)[0].degraded -eq $true)
@@ -1028,6 +1070,11 @@ $btDen = Invoke-FmpIsolatedCollector -CollectorFile 'Events.ps1' -MockScript $bo
 $env:FMP_BOOT_DENIED = ''
 Assert-FmpEqual -Name 'Boot log without admin -> access_denied (no elevation attempted)' -Expected 'access_denied' -Actual $btDen.Output.data.bootPerformance.status
 Assert-FmpTrue -Name 'Boot log access_denied recorded as limitation' -Condition (@($btDen.Output.limits | Where-Object { $_.key -eq 'boot_log_needs_admin' }).Count -eq 1)
+foreach ($case in @{ missing = 'channel_missing'; disabled = 'channel_disabled'; empty = 'no_events'; error = 'query_error' }.GetEnumerator()) {
+    $invocation = '$script:BootCase = ''' + $case.Key + '''; Get-FmpEventData -Full:$true -BootHistory:$true'
+    $bootState = Invoke-FmpIsolatedCollector -CollectorFile 'Events.ps1' -MockScript $bootMock -InvocationScript $invocation
+    Assert-FmpEqual -Name ('Boot channel: ' + $case.Key) -Expected $case.Value -Actual $bootState.Output.data.bootPerformance.detail
+}
 $btSimple = Invoke-FmpIsolatedCollector -CollectorFile 'Events.ps1' -MockScript $bootMock -InvocationScript 'Get-FmpEventData -WindowDays 7'
 Assert-FmpTrue -Name 'Quick audit does not read the boot log' -Condition (-not $btSimple.Output.data.Contains('bootPerformance'))
 

@@ -1,12 +1,82 @@
 # =====================================================================
 # FIX MY PC - Storage.ps1 (collector)
-# Read-only: volume space and health, physical disk health, SMART
-# failure prediction (when WMI exposes it), and passive volume-to-disk
+# Read-only: volume space and health, physical disk state, device
+# reliability counters, failure prediction and passive volume-to-disk
 # correspondence. Absence of SMART data is recorded as
 # unknown/access_denied/unsupported - NEVER as "disk is healthy".
 # Storage event errors are cross-referenced by the rules engine from
 # the events module (no duplicate collection).
 # =====================================================================
+
+function ConvertTo-FmpReliabilityMetrics {
+    param([object]$Counter, [bool]$SolidState)
+    $metrics = [ordered]@{}
+    foreach ($key in @('Temperature', 'PowerOnHours', 'Wear', 'ReadErrorsTotal', 'WriteErrorsTotal', 'ReadErrorsUncorrected', 'WriteErrorsUncorrected')) {
+        $value = ConvertTo-FmpNullableDouble (Get-FmpValue $Counter $key)
+        if ($null -eq $value -or $value -lt 0) { continue }
+        if ($key -eq 'Temperature' -and $value -gt 125) { continue }
+        if ($key -eq 'Wear' -and -not $SolidState) { continue }
+        $metrics[$key] = $value
+    }
+    return $metrics
+}
+
+function Get-FmpStoragePredictors {
+    param([bool]$HasPhysicalDisks)
+    $result = [ordered]@{ state = 'empty'; items = @(); drives = @(); identityState = 'empty' }
+    try {
+        $result['items'] = @(Get-CimInstance -Namespace 'root\wmi' -ClassName 'MSStorageDriver_FailurePredictStatus' -Property InstanceName, Active, PredictFailure, Reason -OperationTimeoutSec 15 -ErrorAction Stop | Where-Object { $null -ne $_ })
+    }
+    catch {
+        $result['state'] = Resolve-FmpCollectorErrorState -ErrorRecord $_
+    }
+    if (@($result['items']).Count -gt 0) { $result['state'] = 'ok' }
+    if (-not $HasPhysicalDisks) { return $result }
+    try {
+        # Private identifiers are used only for matching. They never enter a collector payload.
+        $result['drives'] = @(Get-CimInstance -ClassName Win32_DiskDrive -Property Index, PNPDeviceID, SerialNumber -OperationTimeoutSec 15 -ErrorAction Stop | Where-Object { $null -ne $_ })
+        if (@($result['drives']).Count -gt 0) { $result['identityState'] = 'ok' }
+    }
+    catch { $result['identityState'] = Resolve-FmpCollectorErrorState -ErrorRecord $_ }
+    return $result
+}
+
+function Get-FmpStorageMatchedDrive {
+    param([object]$Disk, [object[]]$Physical, [object[]]$Drives)
+    $serial = Get-FmpCleanString (Get-FmpValue $Disk 'SerialNumber')
+    if ([string]::IsNullOrWhiteSpace($serial) -or $serial -match '^(?:0+|unknown|none|n/a)$') { return $null }
+    if (@($Physical | Where-Object { (Get-FmpCleanString (Get-FmpValue $_ 'SerialNumber')) -eq $serial }).Count -ne 1) { return $null }
+    $drive = @($Drives | Where-Object { (Get-FmpCleanString (Get-FmpValue $_ 'SerialNumber')) -eq $serial })
+    if ($drive.Count -eq 1) { return $drive[0] }
+    return $null
+}
+
+function Get-FmpStorageDiskPrediction {
+    param([object]$MatchedDrive, [object]$Predictors)
+    $state = [string](Get-FmpValue $Predictors 'state')
+    $out = [ordered]@{ state = $state; value = $null; reason = $null }
+    if ($state -ne 'ok') { return $out }
+    $out['state'] = 'unmatched'
+    $identityState = [string](Get-FmpValue $Predictors 'identityState')
+    if ($identityState -in @('access_denied', 'unsupported', 'error')) { $out['state'] = $identityState; return $out }
+    $pnp = Get-FmpCleanString (Get-FmpValue $MatchedDrive 'PNPDeviceID')
+    if ([string]::IsNullOrWhiteSpace($pnp)) { return $out }
+    if (@(Get-FmpValue $Predictors 'drives' | Where-Object { (Get-FmpCleanString (Get-FmpValue $_ 'PNPDeviceID')) -eq $pnp }).Count -ne 1) { return $out }
+    $instances = @(Get-FmpValue $Predictors 'items' | Where-Object {
+        $instance = [string](Get-FmpValue $_ 'InstanceName')
+        $instance -eq $pnp -or ($instance -replace '_[0-9]+$', '') -eq $pnp
+    })
+    if ($instances.Count -ne 1) { return $out }
+    $prediction = Get-FmpValue $instances[0] 'PredictFailure'
+    if ((Get-FmpValue $instances[0] 'Active') -ne $true -or $prediction -isnot [bool]) {
+        $out['state'] = 'unknown'
+        return $out
+    }
+    $out['state'] = 'ok'
+    $out['value'] = $prediction
+    if ($prediction) { $out['reason'] = ConvertTo-FmpNullableInt (Get-FmpValue $instances[0] 'Reason') }
+    return $out
+}
 
 function Get-FmpStorageData {
     return Invoke-FmpCollector -Name 'storage' -Body {
@@ -163,73 +233,117 @@ function Get-FmpStorageData {
         }
         $ctx.data['volumes'] = $vList.ToArray()
 
-        # ---- Physical disks health ----
+        # ---- Physical disk status and device-reported reliability ----
+        $pds = @()
+        $pdState = 'unknown'
         try {
             $pds = @(Get-PhysicalDisk -ErrorAction Stop | Where-Object { $null -ne $_ })
-            $pdList = New-Object System.Collections.Generic.List[object]
-            $i = 0
-            foreach ($d in $pds) {
-                $i++
-                $sizeBytes = ConvertTo-FmpNullableDouble (Get-FmpValue $d 'Size')
-                if ($null -ne $sizeBytes -and $sizeBytes -lt 0) { $sizeBytes = $null }
-                $devNum = ConvertTo-FmpNullableInt (Get-FmpValue $d 'DeviceId')
-                $opRaw = @(@(Get-FmpValue $d 'OperationalStatus') | Where-Object { $null -ne $_ -and [string]$_ -ne '' })
-                $pdList.Add([ordered]@{
-                    index             = $i
-                    deviceId          = $devNum
-                    friendlyName      = Get-FmpCleanString (Get-FmpValue $d 'FriendlyName')
-                    mediaType         = Get-FmpCleanString (Get-FmpValue $d 'MediaType')
-                    busType           = Get-FmpCleanString (Get-FmpValue $d 'BusType')
-                    healthStatus      = Get-FmpCleanString (Get-FmpValue $d 'HealthStatus')
-                    operationalStatus = if ($opRaw.Count -gt 0) { ($opRaw -join ',') } else { $null }
-                    sizeBytes         = $sizeBytes
-                })
-            }
-            $ctx.data['physicalDisks'] = $pdList.ToArray()
-            $pdState = if ($pdList.Count -gt 0) { 'pass' } else { 'unknown' }
-            Add-FmpSubCheck -Ctx $ctx -Id 'storage.physicalDisks' -State $pdState -Detail @{ count = $pdList.Count }
+            if ($pds.Count -gt 0) { $pdState = 'pass' }
         }
         catch {
-            $ctx.data['physicalDisks'] = @()
-            $st = Resolve-FmpCollectorErrorState -ErrorRecord $_
-            Add-FmpSubCheck -Ctx $ctx -Id 'storage.physicalDisks' -State $st -Detail @{ reason = $_.Exception.Message }
-            if ($st -ne 'unsupported') { Add-FmpCollectorError -Ctx $ctx -Where 'storage.physicalDisks' -Message $_.Exception.Message }
+            $pdState = Resolve-FmpCollectorErrorState -ErrorRecord $_
+            if ($pdState -ne 'unsupported') { Add-FmpCollectorError -Ctx $ctx -Where 'storage.physicalDisks' -Message $_.Exception.Message }
         }
+        Add-FmpSubCheck -Ctx $ctx -Id 'storage.physicalDisks' -State $pdState -Detail @{ count = $pds.Count }
 
-        # ---- SMART failure prediction (often needs admin; absence != healthy) ----
-        $smart = [ordered]@{ status = 'ok'; checked = 0; items = @() }
-        try {
-            $sp = @(Get-CimInstance -Namespace 'root\wmi' -ClassName 'MSStorageDriver_FailurePredictStatus' -OperationTimeoutSec 15 -ErrorAction Stop | Where-Object { $null -ne $_ })
-            $sList = New-Object System.Collections.Generic.List[object]
-            $i = 0
-            foreach ($s in $sp) {
-                $i++
-                $pred = Get-FmpValue $s 'PredictFailure'
-                if ($pred -isnot [bool]) { $pred = $null }
-                $act = Get-FmpValue $s 'Active'
-                if ($act -isnot [bool]) { $act = $null }
-                $sList.Add([ordered]@{
-                    index          = $i
-                    predictFailure = $pred
-                    reason         = ConvertTo-FmpNullableInt (Get-FmpValue $s 'Reason')
-                    active         = $act
-                })
+        $predictors = Get-FmpStoragePredictors -HasPhysicalDisks ($pds.Count -gt 0)
+        $pdList = New-Object System.Collections.Generic.List[object]
+        $predictions = New-Object System.Collections.Generic.List[object]
+        $idCounts = @{}
+        foreach ($d in $pds) {
+            $number = ConvertTo-FmpNullableInt (Get-FmpValue $d 'DeviceId')
+            if ($null -eq $number -or $number -lt 0) { continue }
+            $key = [string]$number
+            if (-not $idCounts.ContainsKey($key)) { $idCounts[$key] = 0 }
+            $idCounts[$key]++
+        }
+        $i = 0
+        foreach ($d in $pds) {
+            $i++
+            $sizeBytes = ConvertTo-FmpNullableDouble (Get-FmpValue $d 'Size')
+            if ($null -ne $sizeBytes -and $sizeBytes -lt 0) { $sizeBytes = $null }
+            $devNum = ConvertTo-FmpNullableInt (Get-FmpValue $d 'DeviceId')
+            $diskRef = 'row-' + $i
+            if ($null -ne $devNum -and $devNum -ge 0 -and $idCounts[[string]$devNum] -eq 1) { $diskRef = 'device-' + $devNum }
+            $media = Get-FmpCleanString (Get-FmpValue $d 'MediaType')
+            $bus = Get-FmpCleanString (Get-FmpValue $d 'BusType')
+            $solid = $media -eq 'SSD' -or $bus -eq 'NVMe'
+            $type = 'unknown'
+            if ($media -eq 'HDD') { $type = 'hdd' }
+            elseif ($bus -eq 'NVMe') { $type = 'nvme' }
+            elseif ($solid -and $bus -eq 'SATA') { $type = 'sata_ssd' }
+            elseif ($solid) { $type = 'ssd' }
+            $opRaw = @(@(Get-FmpValue $d 'OperationalStatus') | Where-Object { $null -ne $_ -and [string]$_ -ne '' })
+            $drive = Get-FmpStorageMatchedDrive -Disk $d -Physical $pds -Drives @(Get-FmpValue $predictors 'drives')
+            $osDiskNumber = ConvertTo-FmpNullableInt (Get-FmpValue $drive 'Index')
+            $prediction = Get-FmpStorageDiskPrediction -MatchedDrive $drive -Predictors $predictors
+            $states = [ordered]@{ counters = 'not_collected'; association = 'not_collected'; prediction = $prediction['state'] }
+            $metrics = [ordered]@{}
+            $metricSources = [ordered]@{}
+            $expected = @('Temperature', 'PowerOnHours', 'ReadErrorsUncorrected', 'WriteErrorsUncorrected')
+            if ($solid) { $expected += 'Wear' }
+            if ($bus -in @('Virtual', 'File Backed Virtual', 'Spaces', 'iSCSI')) {
+                $states['counters'] = 'unsupported'
+                $states['prediction'] = 'unsupported'
+                $prediction = @{ value = $null; reason = $null }
+                $osDiskNumber = $null
             }
-            $smart.items = $sList.ToArray()
-            $smart.checked = $sList.Count
-            if ($sList.Count -eq 0) { $smart.status = 'empty' }
-            Add-FmpSubCheck -Ctx $ctx -Id 'storage.smart' -State $(if ($smart.checked -gt 0) { 'pass' } else { 'unknown' }) -Detail @{ checked = $smart.checked }
+            elseif ($i -le 16) {
+                try {
+                    $rows = @(Get-StorageReliabilityCounter -PhysicalDisk $d -ErrorAction Stop | Where-Object { $null -ne $_ })
+                    if ($rows.Count -eq 1) { $metrics = ConvertTo-FmpReliabilityMetrics $rows[0] $solid }
+                    $states['counters'] = if ($metrics.Count -gt 0) { 'ok' } elseif ($rows.Count -gt 1) { 'unknown' } else { 'empty' }
+                    foreach ($key in $metrics.Keys) { $metricSources[$key] = 'counters' }
+                }
+                catch { $states['counters'] = Resolve-FmpCollectorErrorState -ErrorRecord $_ }
+                $missing = @($expected | Where-Object { -not $metrics.Contains($_) })
+                if ($missing.Count -gt 0) {
+                    try {
+                        $rows = @(Get-CimAssociatedInstance -InputObject $d -Association 'MSFT_PhysicalDiskToStorageReliabilityCounter' -ResultClassName 'MSFT_StorageReliabilityCounter' -OperationTimeoutSec 15 -ErrorAction Stop | Where-Object { $null -ne $_ })
+                        $extra = [ordered]@{}
+                        if ($rows.Count -eq 1) { $extra = ConvertTo-FmpReliabilityMetrics $rows[0] $solid }
+                        $states['association'] = if ($extra.Count -gt 0) { 'ok' } elseif ($rows.Count -gt 1) { 'unknown' } else { 'empty' }
+                        foreach ($key in $extra.Keys) {
+                            if ($metrics.Contains($key)) { continue }
+                            $metrics[$key] = $extra[$key]
+                            $metricSources[$key] = 'association'
+                        }
+                    }
+                    catch { $states['association'] = Resolve-FmpCollectorErrorState -ErrorRecord $_ }
+                }
+            }
+            $missing = @($expected | Where-Object { -not $metrics.Contains($_) })
+            # Legacy WMI failure prediction is not a substitute for an NVMe Health Log.
+            $coverage = 'unavailable'
+            if ($metrics.Count -gt 0 -or $null -ne $prediction['value']) { $coverage = 'partial' }
+            if ($missing.Count -eq 0 -and ($bus -eq 'NVMe' -or $null -ne $prediction['value'])) { $coverage = 'available' }
+            $confidence = if ($coverage -eq 'available' -or $prediction['value'] -eq $true) { 'high' } elseif ($coverage -eq 'partial') { 'medium' } else { 'low' }
+            if ($null -ne $prediction['value']) {
+                $predictions.Add([ordered]@{ index = $i; diskRef = $diskRef; predictFailure = $prediction['value']; reason = $prediction['reason']; active = $true })
+            }
+            $model = Get-FmpCleanString (Get-FmpValue $d 'Model')
+            if ($null -eq $model) { $model = Get-FmpCleanString (Get-FmpValue $d 'FriendlyName') }
+            $pdList.Add([ordered]@{
+                index = $i; deviceId = $devNum; diskRef = $diskRef; osDiskNumber = $osDiskNumber; friendlyName = $model
+                mediaType = $media; busType = $bus; diskType = $type; sizeBytes = $sizeBytes
+                healthStatus = Get-FmpCleanString (Get-FmpValue $d 'HealthStatus')
+                operationalStatus = if ($opRaw.Count -gt 0) { ($opRaw -join ',') } else { $null }
+                reliability = [ordered]@{ coverage = $coverage; confidence = $confidence; sources = $states
+                    metrics = $metrics; metricSources = $metricSources; predictFailure = $prediction['value'] }
+            })
         }
-        catch {
-            $msg = $_.Exception.Message
-            $smart.status = Resolve-FmpCollectorErrorState -ErrorRecord $_
-            $smart.note = 'SMART status unavailable; disk health cannot be confirmed from this data.'
-            Add-FmpSubCheck -Ctx $ctx -Id 'storage.smart' -State $smart.status
-            Add-FmpLimitation -Ctx $ctx -Key 'smart_unavailable' -DetailText $msg
-            if ($smart.status -ne 'unsupported') { Add-FmpCollectorError -Ctx $ctx -Where 'storage.smart' -Message $msg }
-        }
+        $ctx.data['physicalDisks'] = $pdList.ToArray()
+
+        # Keep the scored failure-prediction check distinct from the reliability counters.
+        $smart = [ordered]@{ status = $predictors['state']; checked = $predictions.Count; items = $predictions.ToArray()
+            source = 'MSStorageDriver_FailurePredictStatus'; identityState = $predictors['identityState']
+            inventoryCount = $pdList.Count; truncatedReliability = ($pds.Count -gt 16) }
+        if ($smart.status -eq 'ok' -and $smart.checked -eq 0) { $smart.status = 'unknown' }
+        $smartState = if ($smart.status -in @('empty', 'unknown') -or ($smart.status -eq 'ok' -and $smart.checked -lt $pdList.Count)) { 'unknown' } elseif ($smart.status -eq 'ok') { 'pass' } else { $smart.status }
+        Add-FmpSubCheck -Ctx $ctx -Id 'storage.smart' -State $smartState -Detail @{ checked = $smart.checked }
+        if ($smartState -ne 'pass') { Add-FmpLimitation -Ctx $ctx -Key 'smart_unavailable' -DetailText 'Per-device failure prediction was unavailable or incomplete.' }
         $ctx.data['smart'] = $smart
 
-        $null = New-FmpEvidence -Ctx $ctx -CheckId 'storage.volumes' -Summary 'Win32_LogicalDisk + Get-Volume health + Get-PhysicalDisk + SMART predict status' -Data $null
+        $null = New-FmpEvidence -Ctx $ctx -CheckId 'storage.volumes' -Summary 'Win32_LogicalDisk + Get-Volume + Get-PhysicalDisk + Storage reliability counters + WMI failure prediction' -Data $null
     }
 }

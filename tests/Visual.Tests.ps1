@@ -210,7 +210,7 @@ Start-FmpSuite 'V6. Nota, cobertura e estados (sem cor enganosa)'
 # FMP-01: demo score is round(100*(85-18)/85) = 79 after renormalization.
 Assert-FmpTrue -Name 'nota 79 aparece como 79 + /100' -Condition ($htmlPt -match '<div class="num ">79</div>' -and $htmlPt -match '<span aria-hidden="true">/100</span>')
 Assert-FmpTrue -Name 'medidor da nota tem largura igual a nota' -Condition ($htmlPt -match '<div class="meter" aria-hidden="true"><span style="width:79%">')
-Assert-FmpTrue -Name 'cobertura tem barra propria e nota explicativa' -Condition ($htmlPt -match 'class="coverage-bar" aria-hidden="true"' -and $htmlPt -match 'Cobertura &#233; a parte|Cobertura é a parte')
+Assert-FmpTrue -Name 'cobertura tem barra propria e nota explicativa' -Condition ($htmlPt -match 'class="coverage-bar" aria-hidden="true"' -and $htmlPt -match 'cobertura da nota-base considera')
 Assert-FmpTrue -Name 'CSS: a nota nunca usa a cor verde de sucesso' -Condition ($cssText -notmatch '\.score-card[^{}]*\{[^}]*var\(--ok')
 Assert-FmpTrue -Name 'CSS: medidor da nota usa ciano/azul, nao verde' -Condition ($cssText -match '\.meter > span \{[^}]*var\(--cyan\)')
 $limited = New-VisualDoc -Fixture 'limited-access.json' -Mode 'simple' -Lang 'en'
@@ -222,7 +222,7 @@ $deg = New-VisualDoc -Fixture 'degenerate.json' -Mode 'simple' -Lang 'en'
 $htmlDeg = Get-VisualHtml -Doc $deg -Lang 'en'
 Assert-FmpTrue -Name 'nota indisponivel: sem numero, sem medidor, sem denominador' -Condition ($htmlDeg -match 'class="score-card tone-unavailable"' -and $htmlDeg -match '<div class="num na">&ndash;</div>' -and $htmlDeg -notmatch '<div class="meter"' -and $htmlDeg -notmatch '<div class="of">' -and $htmlDeg -match 'No gauge is shown')
 Assert-FmpTrue -Name 'categoria sem evidencia nao mostra barra preenchida' -Condition ($htmlDeg -match 'class="cat-bar none"' -and $htmlDeg -match 'No applicable checks|No usable evidence' -and $htmlDeg -notmatch '30 of 30 pts')
-Assert-FmpTrue -Name 'sem achados: texto neutro, sem afirmar saude' -Condition ($htmlDeg -match 'does not replace a technical review' -and $htmlDeg -notmatch '<article class="finding')
+Assert-FmpTrue -Name 'sem achados: informa lacunas de cobertura' -Condition ($htmlDeg -match 'See the inconclusive checks for gaps in coverage' -and $htmlDeg -notmatch '<article class="finding')
 $healthy = New-VisualDoc -Fixture 'win11-healthy.json' -Mode 'simple' -Lang 'pt-BR'
 $htmlHealthy = Get-VisualHtml -Doc $healthy -Lang 'pt-BR'
 Assert-FmpTrue -Name 'nota 100 completa: mesmo tom neutro (cobertura completa nao vira verde)' -Condition ($htmlHealthy -match 'class="score-card tone-ok"' -and $htmlHealthy -match '<div class="num ">100</div>')
@@ -480,7 +480,7 @@ foreach ($pair in @(@('PT-BR', $htmlPt), @('EN', $htmlEn), @('critico', $htmlCri
     Assert-FmpTrue -Name ($pair[0] + ': abaixo de 8 MiB e sem script alem do de impressao') -Condition (([System.Text.Encoding]::UTF8.GetByteCount($h) -lt 8MB) -and ((Remove-FmpPrintTag $h) -notmatch '(?i)<script'))
 }
 Assert-FmpTrue -Name 'risco critico: cartao de nota tingido, aviso em tom de erro e texto de risco' -Condition ($htmlCrit -match 'class="score-card tone-[a-z]+ risk-critical"' -and $htmlCrit -match 'class="callout bad"' -and $htmlCrit -match 'class="risk critical"' -and $htmlCrit -match 'Score capped at 49')
-Assert-FmpTrue -Name 'sem risco detectado: cartao sem tinta de risco e texto que nao garante saude' -Condition ($htmlNone -notmatch 'class="score-card[^"]* risk-' -and $htmlNone -match 'class="risk none_detected"' -and $htmlNone -match 'nem garante sa(&#250;|.)de perfeita')
+Assert-FmpTrue -Name 'sem penalidade: cartao sem tinta de risco e rotulo delimitado a nota-base' -Condition ($htmlNone -notmatch 'class="score-card[^"]* risk-' -and $htmlNone -match 'class="risk none_detected"' -and $htmlNone -match 'Sem penalidade nas verifica')
 Assert-FmpTrue -Name 'risco elevado: cartao tingido de ambar' -Condition ($htmlPt -match 'class="score-card tone-[a-z]+ risk-elevated"')
 Assert-FmpTrue -Name 'CSS: tintas de risco e callout.bad nao usam o verde de sucesso' -Condition ($cssText -match '\.score-card\.risk-critical' -and $cssText -match '\.callout\.bad' -and $cssText -notmatch '\.(score-card\.risk-[a-z]+|callout\.bad)[^{}]*\{[^}]*var\(--ok')
 # FMP-10 gate: every source needs a brand-review record for ITS CURRENT hash, with all four problems absent.

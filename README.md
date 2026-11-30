@@ -56,7 +56,7 @@ audit or a substitute for professional diagnosis.
 | Item | State |
 |---|---|
 | Source code | Published in this repository under the MIT License |
-| Development | **FIX MY PC 2.0 complete** (Phases A, B and C), approved for **supervised personal use, with caveats** (tool version 0.2.0-preview) |
+| Development | **FIX MY PC 2.0 complete** (Phases A, B and C), approved for **supervised personal use, with caveats** (tool version 0.2.1-preview) |
 | Simple mode | Validated in one supervised run on Windows 11 Enterprise with Windows PowerShell 5.1 |
 | Full mode (2.0) | Real `standard` and `deep` audits completed in a supervised Windows 11 VM with standard user permissions. Verdict **approved with caveats**. Physical-hardware validation is pending |
 | Windows 10, PowerShell 7 | Not validated and not supported |
@@ -113,7 +113,7 @@ Consent  →  Read-only collection  →  Deterministic analysis  →  HTML + JSO
 | Events | System and Application logs (Error and Critical, last 7 days): recurring critical events, error concentration, WHEA hardware errors, unexpected shutdowns, bug checks |
 | Performance | Short CPU, memory and commit samples. Full mode adds a time-bounded observation of CPU, memory, disks and processes |
 | Startup | Run/RunOnce entries, Startup folders, logon scheduled tasks and automatic services, listed but never executed |
-| Storage | Free space, disk health as reported by Windows, SMART failure-prediction status, storage error events |
+| Storage | Free space, Windows-reported disk state, device reliability counters and legacy SMART failure prediction when available, storage error events |
 | Advanced (Full mode only) | Devices with problem codes, Windows Defender status, installed apps from passive registry sources, pending-reboot indicators, hotfix recency, Security events when accessible |
 | Adaptive investigations (Full mode only) | GPU driver events, GPU engine and VRAM usage, deduplicated Windows Error Reporting, TCP port usage, services within `svchost`, disk-event mapping and storage reliability when triggered, authorized and supported |
 

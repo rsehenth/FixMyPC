@@ -1,10 +1,9 @@
 # =====================================================================
-# FIX MY PC: PC Diagnostic & Audit Skill - v0.2.0-preview
+# FIX MY PC: PC Diagnostic & Audit Skill - v0.2.1-preview
 # Entry point. Read-only Windows audit producing HTML + JSON reports.
 #
 # Usage examples:
 #   powershell -NoProfile -File fixmypc.ps1
-#   powershell -NoProfile -File fixmypc.ps1 -Mode full -Language pt-BR -OutDir "$env:LOCALAPPDATA\FixMyPC\auditoria-1" -AcceptReadOnlyPolicy
 #   powershell -NoProfile -NonInteractive -File fixmypc.ps1 -Fixture tests\fixtures\demo-synthetic.json -Mode full -Language pt-BR -Yes
 #   powershell -NoProfile -NonInteractive -File fixmypc.ps1 -ValidateOnly
 #   powershell -NoProfile -NonInteractive -File fixmypc.ps1 -Plan -Mode full -Symptom slow -Language pt-BR
@@ -190,6 +189,7 @@ try {
             Write-Host (Get-FmpCliText 'cli.plan.data.simple')
             Write-Host (Get-FmpCliText 'cli.plan.duration.simple')
         }
+        Write-Host (Get-FmpCliText 'cli.plan.storage')
         Write-Host (Get-FmpCliText 'cli.plan.outdir' -Vals @($pOut))
         Write-Host (Get-FmpCliText 'cli.plan.ai')
         Write-Host (Get-FmpCliText 'cli.plan.noRepair')

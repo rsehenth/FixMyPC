@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1-preview - 2026-11-30 (local release candidate)
+
+- Added PT-BR and English welcome flows for Claude Code and Codex. An explicit language choice takes precedence over the conversation language.
+- Both audit modes read device reliability counters from Windows Storage and try its CIM association when fields are missing or the cmdlet fails. Legacy WMI failure prediction has a separate status. Physical disk readings use verified local identity for matching. Private identifiers stay out of the artifacts.
+- The HTML report shows per-disk coverage, available metrics, source and confidence. Access and support depend on the Windows account, provider, controller and device. The preview reads Windows provider counters and legacy predictions. Raw NVMe and ATA logs remain outside its scope.
+- Clarified base score, investigation coverage and additional findings. Aligned actions with the recorded stability signals, separated TCP/UDP history from the current socket counts, clarified WER re-sends, and explained boot log availability and latency sample limits.
+- Preserved the report's visual identity and improved table wrapping and printed page flow. Consent remains bound to the exact planned run.
+
 ## 0.2.0-preview - 2026-11-26 (personal package)
 
 Version identifier for the FIX MY PC 2.0 personal package, built from `main` after pull request #1. It includes every

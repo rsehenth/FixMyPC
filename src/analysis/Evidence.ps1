@@ -71,13 +71,17 @@ function Resolve-FmpCollectorErrorState {
     $msg = [string](Get-FmpValue -Data $ex -Path 'Message')
     $cat = [string](Get-FmpValue -Data $ErrorRecord -Path 'CategoryInfo.Category')
     $fqid = [string](Get-FmpValue -Data $ErrorRecord -Path 'FullyQualifiedErrorId')
+    $nativeCode = [string](Get-FmpValue $ex 'NativeErrorCode')
+    $hresult = Get-FmpValue $ex 'HResult'
     if ($ex -is [System.UnauthorizedAccessException] -or $ex -is [System.Security.SecurityException] -or
+        $nativeCode -eq 'AccessDenied' -or $hresult -in @(-2147024891, -2147217405) -or
         $cat -in @('PermissionDenied', 'SecurityError') -or
         $msg -match '(?i)access\s*(is\s*)?denied|unauthorized|acesso\s*negado|permission\s*denied') {
         return 'access_denied'
     }
     if ($ex -is [System.Management.Automation.CommandNotFoundException] -or
         $cat -in @('ObjectNotFound', 'NotImplemented', 'NotInstalled', 'ResourceUnavailable') -or
+        $nativeCode -in @('InvalidClass', 'InvalidNamespace', 'NotSupported') -or
         $fqid -match 'InvalidClass|InvalidNamespace|CommandNotFound' -or
         $msg -match '(?i)invalid class|invalid namespace|classe inv[aá]lida|not supported|not implemented|not recognized as the name of a cmdlet') {
         return 'unsupported'

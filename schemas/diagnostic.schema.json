@@ -213,12 +213,34 @@
       "additionalProperties": true,
       "properties": {
         "volumes": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
-        "physicalDisks": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+        "physicalDisks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "diskRef": { "type": "string", "pattern": "^(device|row)-[0-9]+$" },
+              "osDiskNumber": { "type": ["integer", "null"] },
+              "diskType": { "enum": ["nvme", "sata_ssd", "ssd", "hdd", "unknown"] },
+              "reliability": {
+                "type": "object",
+                "properties": {
+                  "coverage": { "enum": ["available", "partial", "unavailable"] },
+                  "confidence": { "enum": ["high", "medium", "low"] },
+                  "predictFailure": { "type": ["boolean", "null"] },
+                  "sources": { "type": "object", "additionalProperties": { "type": "string" } },
+                  "metrics": { "type": "object", "additionalProperties": { "type": "number" } },
+                  "metricSources": { "type": "object", "additionalProperties": { "enum": ["counters", "association"] } }
+                }
+              }
+            }
+          }
+        },
         "smart": {
           "type": ["object", "null"],
           "additionalProperties": true,
           "properties": {
-            "status": { "enum": ["ok", "empty", "access_denied", "unsupported", "error"] },
+            "status": { "enum": ["ok", "empty", "unknown", "access_denied", "unsupported", "error"] },
             "items": {
               "type": "array",
               "items": {

@@ -11,8 +11,12 @@ announce it as one in Codex. The word `audit` only starts the flow; it is not co
 
 ## How to run
 
-1. Welcome the person (see `SKILL.md`), offer **Quick** (`simple`) or **Full** (`full`), and for Full ask the symptom:
-   boot, slow, crash or general (plus, for slow, whether it is happening now).
+1. Use the first-message script in `SKILL.md`. Follow the person's explicit language choice or use PT-BR for a Portuguese
+   conversation and EN for an English conversation. Ask when unclear. Start with the welcome, explain that FIX MY PC is
+   free and open source, name the Windows problems it investigates, explain the local evidence and HTML report, then
+   state the read-only policy. Offer the two localized audit options and ask which they prefer. For Full, then ask
+   what symptom to investigate and whether slow performance is happening now.
+   Pass `-Language pt-BR` or `-Language en` explicitly. Use that language for every user-facing step.
 2. Create the authorization request (collects nothing, writes nothing):
 
 ```powershell

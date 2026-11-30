@@ -98,6 +98,11 @@ Assert-FmpEqual -Name 'so o relatorio inedito e novo' -Expected 1 -Actual $s['ne
 Assert-FmpEqual -Name 'registro sem id fica como nao identificado' -Expected 1 -Actual $s['unidentified']
 $cut = Get-FmpWerSummary -Records @(@{ at = $now.AddDays(-0.1); kind = 'app_crash'; code = $null; ref = 'x' }) -NowUtc $now -Truncated $true
 Assert-FmpTrue -Name 'leitura truncada nao declara falha nova' -Condition ($cut['newRecent'] -eq 0 -and $cut['indeterminateRecent'] -eq 1)
+$capped = New-Object System.Collections.Generic.List[object]
+foreach ($i in 1..171) { $capped.Add(@{ at = $now.AddHours(-6); kind = 'app_crash'; code = $null; ref = ('synthetic-' + $i) }) }
+foreach ($i in 1..329) { $capped.Add(@{ at = $now.AddHours(-1); kind = 'app_crash'; code = $null; ref = ('synthetic-' + (($i % 171) + 1)) }) }
+$cappedWer = Get-FmpWerSummary -Records $capped.ToArray() -NowUtc $now -Truncated $true
+Assert-FmpTrue -Name 'WER: 500 registros incluem 171 relatorios distintos e 329 repeticoes com recencia indeterminada' -Condition ($cappedWer.examined -eq 500 -and $cappedWer.reports -eq 171 -and $cappedWer.resendRecords -eq 329 -and $cappedWer.indeterminateRecent -eq 171)
 
 # =====================================================================
 Start-FmpSuite 'B1. GPU'
@@ -113,11 +118,9 @@ $reset = [pscustomobject]@{ Name = $name; UtilizationPercentage = [uint64]10; Ti
 Assert-FmpEqual -Name 'contador reiniciado nao gera uso' -Expected 0 -Actual (Get-FmpGpuIntervalUsage -Prev @{ $name = $currRow } -Curr @($reset))['engines'].Count
 
 Start-FmpSuite 'B3. Rede'
-$t = Get-FmpPortTrend -Totals @(1000, 1400, 1800) -RangeSize 16384
-Assert-FmpTrue -Name 'crescimento monotono = em alta' -Condition ($t['trend'] -eq 'rising' -and $t['risk'] -eq 'normal')
-Assert-FmpEqual -Name 'uso alto = risco alto' -Expected 'high' -Actual (Get-FmpPortTrend -Totals @(14000, 14000, 14000) -RangeSize 16384)['risk']
-Assert-FmpEqual -Name 'oscilacao = estavel' -Expected 'stable' -Actual (Get-FmpPortTrend -Totals @(1000, 1200, 1000) -RangeSize 16384)['trend']
-Assert-FmpEqual -Name 'faixa invalida = desconhecido' -Expected 'unknown' -Actual (Get-FmpPortTrend -Totals @(1, 2) -RangeSize 0)['risk']
+Assert-FmpEqual -Name 'contagem crescente em todas as amostras' -Expected 'rising' -Actual (Get-FmpPortTrend -Totals @(1000, 1400, 1800))
+Assert-FmpEqual -Name 'contagem alta constante continua sendo apenas estavel' -Expected 'stable' -Actual (Get-FmpPortTrend -Totals @(14000, 14000, 14000))
+Assert-FmpEqual -Name 'amostras insuficientes para tendencia' -Expected 'unknown' -Actual (Get-FmpPortTrend -Totals @(1))
 Assert-FmpEqual -Name 'estado TCP documentado' -Expected 'time_wait' -Actual (Get-FmpTcpStateName 11)
 Assert-FmpEqual -Name 'estado fora da lista = other' -Expected 'other' -Actual (Get-FmpTcpStateName 77)
 
@@ -179,11 +182,15 @@ Assert-FmpEqual -Name 'sem WER, evento do driver fica parcial' -Expected 'partia
 Start-FmpSuite 'B3/B6. Portas: historico versus atual'
 $portRecs = @()
 foreach ($d in 1..3) { $portRecs += , (New-Rec 'Tcpip' 4231 2 $refEnd.AddDays(-$d)) }
+$portRecs += , (New-Rec 'Tcpip' 4266 2 $refEnd.AddDays(-1).AddMinutes(-2))
 $netOk = [ordered]@{ state = 'ok'; truncated = $false; rangeStart = 49152; rangeSize = 16384; rangeVaries = $false; samples = @([ordered]@{ total = 120; inUse = 100; timeWait = 5 }); byState = [ordered]@{ established = 95; time_wait = 5 }
     udpEndpoints = 10; topOwners = @([ordered]@{ pid = 9; name = 'ExampleBrowser'; connections = 40 }); usagePct = 0.6; growthPctOfRange = 0; trend = 'stable'; risk = 'normal' }
 $net = Invoke-FmpDx -Doc (New-InvDoc -Records $portRecs -Results @{ net_ports = $netOk })
 Assert-FmpEqual -Name 'historico de portas sustentado' -Expected 'supported' -Actual (Get-H $net 'port_exhaustion_history')['state']
-Assert-FmpEqual -Name 'uso atual normal nao sustenta esgotamento agora' -Expected 'not_supported' -Actual (Get-H $net 'port_exhaustion_active')['state']
+Assert-FmpEqual -Name 'contagem atual nao pode avaliar esgotamento agora' -Expected 'untested' -Actual (Get-H $net 'port_exhaustion_active')['state']
+$history = Get-Q $net 'network_ports'
+Assert-FmpTrue -Name 'TCP 4231 e UDP 4266 separados no historico' -Condition ($history.values.tcp -eq 3 -and $history.values.udp -eq 1)
+Assert-FmpTrue -Name 'medicao atual fornece contagens sem percentual' -Condition ((Get-Q $net 'ports_current').values.tcp -eq 120 -and (Get-Q $net 'ports_current').values.udp -eq 10 -and -not (Get-Q $net 'ports_current').values.Contains('usagePct'))
 Assert-FmpTrue -Name 'dono atual nao vira culpado historico' -Condition ((@((Get-Q $net 'ports_current')['limitationKeys']) -join ' ') -match 'ports_owner_history')
 
 Start-FmpSuite 'B4. Discos'
@@ -269,15 +276,15 @@ $netData = Get-FmpNetPortData -IntervalSec 0
 Assert-FmpEqual -Name 'rede: coleta simulada concluida' -Expected 'ok' -Actual $netData['state']
 Assert-FmpTrue -Name 'rede: so pede estado e processo' -Condition (@($script:CimCalls | Where-Object { $_ -like 'MSFT_NetTCPConnection|*' -and $_ -ne 'MSFT_NetTCPConnection|State,OwningProcess' }).Count -eq 0)
 Assert-FmpEqual -Name 'rede: tres leituras' -Expected 3 -Actual @($netData['samples']).Count
-Assert-FmpEqual -Name 'rede: Listen e Bound nao contam como portas em uso' -Expected 111 -Actual @($netData['samples'])[0]['inUse']
-Assert-FmpEqual -Name 'rede: menor faixa entre os perfis' -Expected 1000 -Actual $netData['rangeSize']
-Assert-FmpTrue -Name 'rede: perfis diferentes sinalizados' -Condition ($netData['rangeVaries'] -eq $true)
+Assert-FmpEqual -Name 'rede: total TCP observado inclui estados distintos' -Expected 119 -Actual @($netData['samples'])[0]['total']
+Assert-FmpTrue -Name 'rede: sem consulta a faixas nem percentual de ocupacao' -Condition (-not $netData.Contains('usagePct') -and @($script:CimCalls | Where-Object { $_ -match 'Net(TCP|UDP)Setting' }).Count -eq 0)
 Assert-FmpEqual -Name 'rede: tendencia em alta' -Expected 'rising' -Actual $netData['trend']
 Assert-FmpEqual -Name 'rede: maior dono por nome' -Expected 'ExampleBrowser' -Actual @($netData['topOwners'])[0]['name']
 Assert-FmpEqual -Name 'rede: estado desconhecido vira other' -Expected 1 -Actual $netData['byState']['other']
 Assert-FmpEqual -Name 'rede: endpoints UDP' -Expected 2 -Actual $netData['udpEndpoints']
-$script:CimFail = @{ MSFT_NetTCPSetting = [System.UnauthorizedAccessException]::new('denied') }
-Assert-FmpEqual -Name 'rede: acesso negado' -Expected 'access_denied' -Actual (Get-FmpNetPortData -IntervalSec 0)['state']
+$script:CimFail = @{ MSFT_NetTCPConnection = [System.UnauthorizedAccessException]::new('denied') }
+$netPartial = Get-FmpNetPortData -IntervalSec 0
+Assert-FmpTrue -Name 'rede: TCP negado preserva a leitura UDP' -Condition ($netPartial.tcpState -eq 'access_denied' -and $netPartial.state -eq 'ok' -and $netPartial.udpEndpoints -eq 2 -and @($netPartial.samples).Count -eq 0)
 $script:CimFail = @{}
 
 $gpuData = Get-FmpGpuUseData -IntervalSec 0
@@ -345,13 +352,14 @@ $script:WinEvents = @{ amdkmdag = @((New-MockEvent 62464 2 $utcNow.AddHours(-3))
 $vendors2 = (@($vendor2 = Get-FmpGpuVendorEvents -Since $utcNow.AddDays(-30); $vendor2['providers']) | ForEach-Object { $_['vendor'] } | Where-Object { $_ -ne 'nvidia' }) -join ','
 Assert-FmpTrue -Name 'GPU: AMD e Intel identificados' -Condition ($vendors2 -match 'amd' -and $vendors2 -match 'intel')
 
-function Get-PhysicalDisk { param($ErrorAction) return @([pscustomobject]@{ DeviceId = '4'; SerialNumber = 'SERIALSECRET' }) }
-function Get-StorageReliabilityCounter { param($PhysicalDisk, $ErrorAction) return [pscustomobject]@{ Temperature = 41; TemperatureMax = 60; ReadErrorsTotal = 2; WriteErrorsTotal = 0; ReadLatencyMax = 12; WriteLatencyMax = 8; Wear = 3; PowerOnHours = 100 } }
-$relData = Get-FmpStorageReliabilityData
-Assert-FmpTrue -Name 'discos: contadores lidos e ligados ao numero' -Condition ($relData['state'] -eq 'ok' -and @($relData['disks'])[0]['diskNumber'] -eq 4 -and @($relData['disks'])[0]['readErrorsTotal'] -eq 2)
-Assert-FmpTrue -Name 'discos: numero de serie nao sai do coletor' -Condition ((ConvertTo-FmpJsonText -Data $relData) -notmatch 'SERIALSECRET')
-function Get-StorageReliabilityCounter { param($PhysicalDisk, $ErrorAction) throw [System.UnauthorizedAccessException]::new('denied') }
-Assert-FmpEqual -Name 'discos: sem administrador = acesso negado, sem elevar' -Expected 'access_denied' -Actual (Get-FmpStorageReliabilityData)['state']
+$diskDoc = @{ storage = @{ physicalDisks = @(
+    @{ diskRef = 'device-8'; osDiskNumber = 4; reliability = @{ metrics = @{ Temperature = 41; ReadErrorsTotal = 2; WriteErrorsTotal = 0; PowerOnHours = 100 }; sources = @{ counters = 'ok' } } }
+    @{ diskRef = 'device-2'; reliability = @{ metrics = @{}; sources = @{ counters = 'access_denied' } } }
+) } }
+$relData = Get-FmpStorageReliabilityData -Diagnostic $diskDoc
+Assert-FmpTrue -Name 'discos: reutiliza leitura mesmo com outra fonte negada' -Condition ($relData.state -eq 'ok' -and @($relData.disks)[0].diskNumber -eq 4 -and @($relData.disks)[0].writeErrorsTotal -eq 0)
+$diskDoc.storage.physicalDisks = @($diskDoc.storage.physicalDisks[1])
+Assert-FmpEqual -Name 'discos: estado negado reaproveitado sem consultar novamente' -Expected 'access_denied' -Actual (Get-FmpStorageReliabilityData -Diagnostic $diskDoc)['state']
 
 $script:CimCalls = New-Object System.Collections.Generic.List[string]
 $script:CpuTick = -1; $script:MemTick = -1
@@ -493,6 +501,10 @@ $neg = @(
     @('GPU sem -Property', 'Get-CimInstance -ClassName Win32_PerfRawData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop'),
     @('Win32_Process continua proibida', 'Get-CimInstance -ClassName Win32_Process -Property CommandLine -ErrorAction Stop'),
     @('provedor WER em variavel', 'function Get-FmpX { param([string]$p) Get-WinEvent -FilterHashtable @{ LogName = ''Application''; ProviderName = $p } -MaxEvents 1 -ErrorAction Stop }'),
+    @('ListLog wildcard', 'Get-WinEvent -ListLog ''*'' -ErrorAction Stop'),
+    @('ListLog fora do canal de boot', 'Get-WinEvent -ListLog ''Security'' -ErrorAction Stop'),
+    @('ListLog remoto', 'Get-WinEvent -ListLog ''Microsoft-Windows-Diagnostics-Performance/Operational'' -ComputerName remote'),
+    @('WMI SMART fora do namespace', 'Get-CimInstance -ClassName MSStorageDriver_FailurePredictStatus -Property Active, PredictFailure'),
     @('parametro extra na confiabilidade', 'Get-StorageReliabilityCounter -Disk $null -ErrorAction Stop'),
     @('netsh continua proibido', 'netsh interface ipv4 show dynamicport tcp'),
     @('nvidia-smi continua proibido', 'nvidia-smi'),
@@ -505,6 +517,16 @@ foreach ($x in $neg) {
     Write-FmpUtf8File $tmp $x[1]
     Assert-FmpTrue -Name ('scanner recusa: ' + $x[0]) -Condition (-not (Test-FmpScriptCompliance -Path $tmp -Role 'collector').Ok)
 }
+foreach ($parameter in @("-Association ''AnyAssociation'' -ResultClassName ''MSFT_StorageReliabilityCounter''", "-Association ''MSFT_PhysicalDiskToStorageReliabilityCounter'' -ResultClassName ''MSFT_StorageReliabilityCounter'' -ComputerName remote")) {
+    $i++
+    $testDir = Join-Path $scratch ('associations-' + $i)
+    New-FmpOutputDirectory $testDir
+    $storageScannerPath = Join-Path $testDir 'Storage.ps1'
+    $source = '$pds = @(Get-PhysicalDisk -ErrorAction Stop); foreach ($d in $pds) { Get-CimAssociatedInstance -InputObject $d ' + $parameter.Replace("''", "'") + ' }'
+    Write-FmpUtf8File $storageScannerPath $source
+    Assert-FmpTrue -Name ('scanner limita a associacao local de armazenamento: ' + $parameter) -Condition (-not (Test-FmpScriptCompliance -Path $storageScannerPath -Role 'collector').Ok)
+}
+Set-FmpAllowedWriteRoot $scratch
 Assert-FmpTrue -Name 'projeto inteiro passa no scanner' -Condition (Test-FmpReadOnlyCompliance -Root $root -IncludeTests).Ok
 foreach ($src in @('src\collectors\Investigations.ps1', 'src\analysis\Correlation.ps1')) {
     Assert-FmpTrue -Name ('arquivo novo esta na lista do scanner: ' + $src) -Condition ($src -in $script:FmpSourceFiles)
@@ -529,7 +551,13 @@ $canarySvc = [ordered]@{ state = 'ok'; truncated = $false; hosts = @([ordered]@{
 $canaryRel = [ordered]@{ state = 'ok'; truncated = $false; disks = @([ordered]@{ diskNumber = 4; temperatureC = 40; temperatureMaxC = 55; readErrorsTotal = 0; writeErrorsTotal = 0; readLatencyMaxMs = 12; writeLatencyMaxMs = 9; wearPct = 3; powerOnHours = 100 }) }
 $canaryConfirm = [ordered]@{ state = 'ok'; truncated = $false; windowSec = 30; families = [ordered]@{ cpu = 'isolated' } }
 foreach ($lang in @('pt-BR', 'en')) {
-    $doc = New-InvDoc -Records $codexRecs -Results @{ wer_events = $canaryWer; net_ports = $canaryNet; gpu_use = $canaryGpu; service_hosts = $canarySvc; storage_reliability = $canaryRel; confirm_peak = $canaryConfirm; gpu_events = [ordered]@{ state = 'ok'; truncated = $false; absentProviders = 3; providers = @([ordered]@{ provider = 'nvlddmkm'; vendor = 'nvidia'; count = 1; truncated = $false; ids = @([ordered]@{ eventId = 153; count = 1 }); times = @() }) } }
+    $doc = New-InvDoc -Records @($codexRecs + $portRecs) -Results @{ wer_events = $canaryWer; net_ports = $canaryNet; gpu_use = $canaryGpu; service_hosts = $canarySvc; storage_reliability = $canaryRel; confirm_peak = $canaryConfirm; gpu_events = [ordered]@{ state = 'ok'; truncated = $false; absentProviders = 3; providers = @([ordered]@{ provider = 'nvlddmkm'; vendor = 'nvidia'; count = 1; truncated = $false; ids = @([ordered]@{ eventId = 153; count = 1 }); times = @() }) } }
+    $doc.storage.physicalDisks = @(
+        @{ index = 1; diskRef = 'device-8'; friendlyName = 'Twin SSD <test>'; diskType = 'sata_ssd'; busType = 'SATA'; healthStatus = 'Healthy'; osDiskNumber = 4
+            reliability = @{ coverage = 'partial'; confidence = 'medium'; metrics = @{ Temperature = 37; Wear = 0 }; metricSources = @{ Temperature = 'association'; Wear = 'association' }; sources = @{ counters = 'access_denied'; association = 'ok'; prediction = 'empty' }; predictFailure = $null } }
+        @{ index = 2; diskRef = 'device-9'; friendlyName = 'Twin SSD <test>'; diskType = 'sata_ssd'; busType = 'SATA'; healthStatus = 'Healthy'
+            reliability = @{ coverage = 'unavailable'; confidence = 'low'; metrics = @{}; metricSources = @{}; sources = @{ counters = 'access_denied'; association = 'access_denied'; prediction = 'unmatched' }; predictFailure = $null } }
+    )
     $doc['investigations']['runs'] = @([ordered]@{ id = 'wer_events'; level = 1; category = 'H'; hypotheses = @('application_failures'); state = 'ok'; elapsedMs = 100; truncated = $false }, [ordered]@{ id = 'storage_reliability'; level = 1; category = 'D'; hypotheses = @('storage_path_instability'); state = 'not_authorized'; elapsedMs = 0; truncated = $false })
     $res = Invoke-FmpDx -Doc $doc -Lang $lang
     $san = ConvertTo-FmpSanitizedDiagnostic -Diagnostic $res.Doc
@@ -548,9 +576,11 @@ foreach ($lang in @('pt-BR', 'en')) {
     Assert-FmpTrue -Name ('JSON sem campos de endereco ou comando: ' + $lang) -Condition ($json -notmatch '(?i)"(remoteAddress|localAddress|remotePort|localPort|commandLine|executablePath|storePath|attachedFiles|bucket)"')
     Assert-FmpTrue -Name ('CSP preservada: ' + $lang) -Condition ($html.Contains('Content-Security-Policy'))
     Assert-FmpTrue -Name ('offline: ' + $lang) -Condition ($html -notmatch '(?i)<(script|link|img)[^>]+(src|href)="https?://')
+    Assert-FmpTrue -Name ('HTML: cartoes de disco distintos e HTML escapado: ' + $lang) -Condition (([regex]::Matches($html, 'Twin SSD &lt;test&gt;').Count -ge 2) -and -not $html.Contains('Twin SSD <test>') -and $html.Contains('disk-card'))
+    Assert-FmpTrue -Name ('HTML: ignora percentual legado e mostra histórico e medição atual: ' + $lang) -Condition ($html -notmatch '85[.,]4%' -and $html -match '4231' -and $html -match '4266' -and $html -match '14[.,]000|14000')
     $decoded = [System.Net.WebUtility]::HtmlDecode($html)
     $needles = @('nvlddmkm', 'Dnscache', '#4')
-    if ($lang -eq 'pt-BR') { $needles += @('Investigacoes complementares'.Replace('coes', ([string][char]0x00E7 + [char]0x00F5 + 'es')), 'Conex') } else { $needles += @('Complementary investigations', 'Hypotheses evaluated', 'Connections and ports now', 'Disk reliability', 'Peak confirmation') }
+    if ($lang -eq 'pt-BR') { $needles += @('Investigacoes complementares'.Replace('coes', ([string][char]0x00E7 + [char]0x00F5 + 'es')), 'Conex') } else { $needles += @('Complementary investigations', 'Hypotheses evaluated', 'Current network measurement', 'Disk reliability', 'Peak confirmation') }
     foreach ($needle in $needles) { Assert-FmpTrue -Name ('HTML mostra "' + $needle + '" (' + $lang + ')') -Condition ($decoded.Contains($needle)) }
 }
 

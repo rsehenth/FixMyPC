@@ -236,6 +236,7 @@ function Get-FmpDiagStorageQuestions {
         return
     }
     $busy = 'unknown'; $busyVals = $null; $slow = 'unknown'; $slowVals = $null
+    $slowConf = 'low'
     $queueIncomplete = $false; $latencyIncomplete = $false
     $rank = @{ unknown = 0; no = 1; partial = 2; yes = 3 }
     foreach ($it in $items) {
@@ -264,22 +265,33 @@ function Get-FmpDiagStorageQuestions {
         $worstP90 = [Math]::Max([double]$(if ($null -ne $rP90) { $rP90 } else { 0 }), [double]$(if ($null -ne $wP90) { $wP90 } else { 0 }))
         $readCount = Get-FmpDiagNumber $it 'readLatencyMs.count'
         $writeCount = Get-FmpDiagNumber $it 'writeLatencyMs.count'
+        $activeCount = Get-FmpDiagNumber $it 'activeIntervals'
+        $name = [string](Get-FmpValue $it 'name')
+        $diskType = 'unknown'
+        if ($name -match '^([0-9]+)(?:\s|$)') {
+            $number = ConvertTo-FmpNullableInt $Matches[1]
+            $mapped = @(Get-FmpValue $D 'storage.physicalDisks' | Where-Object { $null -ne $number -and (Get-FmpDiagNumber $_ 'osDiskNumber') -eq $number })
+            if ($mapped.Count -eq 1) { $diskType = [string](Get-FmpValue $mapped[0] 'diskType' -Default 'unknown') }
+        }
         $s = 'unknown'
         if (($readCount -ge 2 -and $rAvg -ge $latHigh) -or ($writeCount -ge 2 -and $wAvg -ge $latHigh)) { $s = 'yes' }
         elseif ($worstAvg -ge $latWarn -or $worstP90 -ge $latHigh) { $s = 'partial' }
-        elseif ((Get-FmpDiagNumber $it 'activeIntervals') -ge 2 -and ($null -ne $rAvg -or $null -ne $wAvg)) { $s = 'no' }
+        elseif ($activeCount -ge 2 -and ($readCount -ge 2 -or $writeCount -ge 2)) { $s = 'no' }
         if ($s -eq 'unknown') { $latencyIncomplete = $true }
         if ($null -eq $slowVals -or $rank[$s] -gt $rank[$slow]) {
             $slow = $s
             $p90 = $null
             if ($null -ne $rP90 -or $null -ne $wP90) { $p90 = $worstP90 }
-            $slowVals = [ordered]@{ disk = (Get-FmpValue $it 'name'); readAvgMs = $rAvg; writeAvgMs = $wAvg; p90Ms = $p90; highMs = $latHigh; window = (Get-FmpValue $D 'observation.actualSec') }
+            $slowVals = [ordered]@{ disk = $name; readAvgMs = $rAvg; writeAvgMs = $wAvg; p90Ms = $p90; highMs = $latHigh
+                readIntervals = $readCount; writeIntervals = $writeCount; activeIntervals = $activeCount; mediaKey = $diskType
+                window = (Get-FmpValue $D 'observation.actualSec') }
+            $slowConf = if ($activeCount -ge 2 -and $diskType -ne 'unknown') { 'medium' } else { 'low' }
         }
     }
     if ($queueIncomplete -and $busy -eq 'no') { $busy = 'unknown' }
     if ($latencyIncomplete -and $slow -eq 'no') { $slow = 'unknown' }
     Write-Output (New-FmpDiagQuestion -Id 'storage_busy' -Area 'storage' -Answer $busy -Confidence 'medium' -Source 'observation.disk' -Window 'observation' -Values $busyVals -Limitations @('diag.lim.busy_not_fault', 'diag.lim.window_only') -Alternatives @('diag.alt.legit_io', 'diag.alt.background_tasks'))
-    Write-Output (New-FmpDiagQuestion -Id 'storage_slow' -Area 'storage' -Answer $slow -Confidence 'medium' -Source 'observation.disk' -Window 'observation' -Values $slowVals -Limitations @('diag.lim.latency_no_universal', 'diag.lim.window_only') -Alternatives @('diag.alt.heavy_io', 'diag.alt.virtual_disk'))
+    Write-Output (New-FmpDiagQuestion -Id 'storage_slow' -Area 'storage' -Answer $slow -Confidence $slowConf -Source 'observation.disk' -Window 'observation' -Values $slowVals -Limitations @('diag.lim.latency_no_universal', 'diag.lim.window_only') -Alternatives @('diag.alt.heavy_io', 'diag.alt.virtual_disk'))
 }
 
 function Get-FmpDiagStorageHistoryQuestions {
@@ -328,12 +340,19 @@ function Get-FmpDiagBootQuestion {
         return New-FmpDiagQuestion -Id 'boot_history' -Area 'boot' -Answer 'not_collected' -Confidence 'low' -Source 'events.bootPerformance' -Window 'none' -Values ([ordered]@{})
     }
     $st = [string](Get-FmpValue $bp 'status')
-    $boots = @(Get-FmpValue $bp 'boots' | Where-Object { $null -ne (Get-FmpDiagNumber $_ 'bootMs') })
+    $detail = [string](Get-FmpValue $bp 'detail')
+    $boots = @(Get-FmpValue $bp 'boots' | Where-Object { (Get-FmpDiagNumber $_ 'bootMs') -gt 0 })
+    $lim = ''
+    if ($detail -in @('channel_missing', 'channel_disabled', 'no_events', 'access_denied', 'query_error', 'insufficient')) {
+        $lim = 'report.boot.detail.' + $detail
+    }
     if ($st -in @('access_denied', 'unsupported', 'error')) {
-        return New-FmpDiagQuestion -Id 'boot_history' -Area 'boot' -Answer $st -Confidence 'low' -Source 'events.bootPerformance' -Window 'none' -Values ([ordered]@{}) -Limitations @('diag.lim.boot_log_admin')
+        if ($lim -eq '') { $lim = 'report.boot.detail.query_error'; if ($st -eq 'access_denied') { $lim = 'report.boot.detail.access_denied' } }
+        return New-FmpDiagQuestion -Id 'boot_history' -Area 'boot' -Answer $st -Confidence 'low' -Source 'events.bootPerformance' -Window 'none' -Values ([ordered]@{}) -Limitations @($lim)
     }
     if ($boots.Count -eq 0) {
-        return New-FmpDiagQuestion -Id 'boot_history' -Area 'boot' -Answer 'unknown' -Confidence 'low' -Source 'events.bootPerformance' -Window 'history' -Values ([ordered]@{ windowDays = (Get-FmpValue $bp 'windowDays') }) -Limitations @('diag.lim.boot_no_events')
+        if ($lim -eq '') { $lim = 'diag.lim.boot_no_events' }
+        return New-FmpDiagQuestion -Id 'boot_history' -Area 'boot' -Answer 'unknown' -Confidence 'low' -Source 'events.bootPerformance' -Window 'history' -Values ([ordered]@{ windowDays = (Get-FmpValue $bp 'windowDays') }) -Limitations @($lim)
     }
     $slowMs = Get-FmpDiagThreshold $Config 'bootSlowMainPathMs' 60000
     $warnMs = Get-FmpDiagThreshold $Config 'bootWarnMainPathMs' 40000
@@ -361,7 +380,14 @@ function Get-FmpDiagBootQuestion {
     }
     $conf = 'high'
     if ($boots.Count -lt 3) { $conf = 'medium' }
-    return New-FmpDiagQuestion -Id 'boot_history' -Area 'boot' -Answer $answer -Confidence $conf -Source 'events.bootPerformance' -Window 'history' -Values $vals -Limitations @('diag.lim.boot_phases', 'diag.lim.startup_count_not_cause') -Alternatives @('diag.alt.after_update', 'diag.alt.perceived_vs_measured')
+    $bootLimits = @('diag.lim.boot_phases', 'diag.lim.startup_count_not_cause')
+    if ($lim -ne '') {
+        $bootLimits += $lim
+        $conf = 'low'
+        if ($answer -eq 'yes') { $answer = 'partial' }
+        if ($answer -eq 'no') { $answer = 'unknown' }
+    }
+    return New-FmpDiagQuestion -Id 'boot_history' -Area 'boot' -Answer $answer -Confidence $conf -Source 'events.bootPerformance' -Window 'history' -Values $vals -Limitations $bootLimits -Alternatives @('diag.alt.after_update', 'diag.alt.perceived_vs_measured')
 }
 
 function Get-FmpDiagCrashQuestion {
@@ -400,14 +426,20 @@ function Get-FmpDiagCrashQuestion {
     if ($null -ne $ul.last -and ($null -eq $last -or $ul.last -gt $last)) { $last = $ul.last }
     $vals = [ordered]@{
         windowDays = $days; restarts = $restarts; restartDays = $restartDays; bugchecks = $bc.count; whea = $wh.count
-        serviceCrashes = $sv.count; appCrashes = $ac.count; appHangs = $ah.count; withBugcheck = $withBug; withPowerButton = $withBtn
+        serviceCrashes = $sv.count
+        appCrashes = $(if ($appState -in @('ok', 'empty')) { $ac.count })
+        appHangs = $(if ($appState -in @('ok', 'empty')) { $ah.count })
+        withBugcheck = $withBug; withPowerButton = $withBtn
         lastRestart = $(if ($null -ne $last) { $last.ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + ' UTC' } else { '' })
     }
     $conf = 'high'
     if ($partialLogs) { $conf = 'medium' }
-    $limitations = @('diag.lim.kp41_not_psu', 'diag.lim.history_not_current')
+    $limitations = @('diag.lim.history_not_current')
     if ($partialLogs) { $limitations += 'diag.lim.history_incomplete' }
-    return New-FmpDiagQuestion -Id 'crash_history' -Area 'stability' -Answer $answer -Confidence $conf -Source 'events.System+Application' -Window 'history' -Values $vals -Limitations $limitations -Alternatives @('diag.alt.power_loss', 'diag.alt.driver', 'diag.alt.thermal')
+    $alts = @()
+    if ($restarts -gt 0) { $limitations += 'diag.lim.kp41_not_psu'; $alts += 'diag.alt.power_loss' }
+    if ($bc.count -gt 0) { $alts += 'diag.alt.driver' }
+    return New-FmpDiagQuestion -Id 'crash_history' -Area 'stability' -Answer $answer -Confidence $conf -Source 'events.System+Application' -Window 'history' -Values $vals -Limitations $limitations -Alternatives $alts
 }
 
 # ---------------------------------------------------------------
@@ -460,6 +492,7 @@ function Add-FmpDiagSupport {
 function Get-FmpCatalogFamilyStats {
     param([object]$D, [string]$Family)
     $count = 0; $queried = 0; $maxDays = 0; $truncated = $false; $last = $null
+    $tcp = 0; $udp = 0
     $days = @{}
     $failed = New-Object System.Collections.Generic.List[string]
     $items = New-Object System.Collections.Generic.List[string]
@@ -472,6 +505,11 @@ function Get-FmpCatalogFamilyStats {
         $n = ConvertTo-FmpNullableInt (Get-FmpValue $e 'count')
         if ($null -eq $n -or $n -lt 1) { continue }
         $count += $n
+        if ($Family -eq 'network') {
+            $eventId = Get-FmpValue $e 'eventId'
+            if ($eventId -eq 4231) { $tcp += $n }
+            if ($eventId -eq 4266) { $udp += $n }
+        }
         $items.Add(([string](Get-FmpValue $e 'provider')) + ' ' + (Get-FmpValue $e 'eventId') + ' (' + $n + 'x)')
         $dd = ConvertTo-FmpNullableInt (Get-FmpValue $e 'distinctDays')
         if ($null -ne $dd -and $dd -gt $maxDays) { $maxDays = $dd }
@@ -483,7 +521,7 @@ function Get-FmpCatalogFamilyStats {
             if ($null -eq $last -or $utc -gt $last) { $last = $utc }
         }
     }
-    return @{ count = $count; days = [Math]::Max($days.Count, $maxDays); last = $last; queried = $queried; failed = $failed.ToArray(); truncated = $truncated; items = ($items.ToArray() -join ', ') }
+    return @{ count = $count; days = [Math]::Max($days.Count, $maxDays); last = $last; queried = $queried; failed = $failed.ToArray(); truncated = $truncated; items = ($items.ToArray() -join ', '); tcp = $tcp; udp = $udp }
 }
 
 function Get-FmpCatalogOccurrences {
@@ -612,6 +650,7 @@ function Get-FmpDiagCatalogQuestion {
     $pairedCount = 0
     foreach ($p in $paired) { $pairedCount += [int]$p['count'] }
     $vals = [ordered]@{ count = $st.count; days = $st.days; windowDays = $win; last = (Format-FmpDiagUtc $st.last); items = $st.items; paired = $pairedCount }
+    if ($Family -eq 'network') { $vals['tcp'] = $st.tcp; $vals['udp'] = $st.udp }
     if ($st.count -gt 0) {
         $answer = 'partial'
         if ($st.days -ge $recurring -or $pairedCount -gt 0) { $answer = 'yes' }
@@ -946,10 +985,13 @@ function Get-FmpDiagText {
 function Add-FmpDiagQuestionText {
     param([Parameter(Mandatory)][System.Collections.IDictionary]$Question, [object[]]$Locales, [string]$Language)
     $ans = [string]$Question['answer']
-    if ($null -ne $Question['values'] -and $Question['values'].Contains('trendKey')) {
-        $Question['values']['trend'] = Get-FmpDiagText $Locales ('diag.trend.' + $Question['values']['trendKey']) $null $Language
+    if ($null -ne $Question['values'] -and $Question['values'].Contains('mediaKey')) {
+        $Question['values']['media'] = Get-FmpDiagText $Locales ('report.storage.type.' + $Question['values']['mediaKey']) $null $Language
     }
-    if ($ans -in @('access_denied', 'unsupported', 'error', 'not_collected', 'unknown', 'partial_unknown')) {
+    if ($Question['id'] -eq 'ports_current' -and $Question['window'] -eq 'snapshot') {
+        $Question['text'] = Get-FmpDiagText $Locales 'diag.q.ports_current.measured' $Question['values'] $Language
+    }
+    elseif ($ans -in @('access_denied', 'unsupported', 'error', 'not_collected', 'unknown', 'partial_unknown')) {
         $line = Get-FmpDiagText $Locales ('diag.q.' + $Question['id'] + '.label') $null $Language
         $Question['text'] = $line + ': ' + (Get-FmpDiagText $Locales ('diag.state.' + $ans) $null $Language)
     }
@@ -979,6 +1021,15 @@ function Add-FmpDiagFindingText {
     $Finding['observed'] = Get-FmpValue $Question 'text'
     $Finding['why'] = Get-FmpDiagText $Locales ('diag.f.' + $id + '.why') $vals $Language
     $Finding['whatToDo'] = Get-FmpDiagText $Locales ('diag.f.' + $id + '.action') $vals $Language
+    if ($id -eq 'crash_history') {
+        $actions = New-Object System.Collections.Generic.List[string]
+        foreach ($signal in @('restarts', 'bugchecks', 'whea', 'app', 'serviceCrashes')) {
+            $count = Get-FmpDiagNumber $vals $signal
+            if ($signal -eq 'app') { $count = (Get-FmpDiagNumber $vals 'appCrashes') + (Get-FmpDiagNumber $vals 'appHangs') }
+            if ($count -gt 0) { $actions.Add((Get-FmpDiagText $Locales ('diag.f.crash_history.action.' + $signal) $null $Language)) }
+        }
+        $Finding['whatToDo'] = $actions.ToArray() -join ' '
+    }
     $Finding['hypothesis'] = Get-FmpDiagText $Locales ('diag.f.' + $id + '.hypothesis') $vals $Language
     $Finding['supporting'] = @(Get-FmpValue $Question 'supporting' | Where-Object { $null -ne $_ })
     $Finding['source'] = Get-FmpValue $Question 'source'

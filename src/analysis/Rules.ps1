@@ -242,6 +242,8 @@ function Test-FmpRule_storage_smart_predict_failure {
         # The drive's own firmware predicts failure: proven critical condition.
         return @{ State = 'finding'; Values = @{ count = $failed.Count }; Gate = 'critical' }
     }
+    $inventoryCount = ConvertTo-FmpNullableInt (Get-FmpValue $smart 'inventoryCount')
+    if ($null -ne $inventoryCount -and @($items).Count -lt $inventoryCount) { $inconclusive = $true }
     if ($inconclusive) { return @{ State = 'unknown' } }
     return @{ State = 'pass' }
 }

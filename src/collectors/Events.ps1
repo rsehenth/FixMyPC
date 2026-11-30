@@ -33,20 +33,40 @@ function Get-FmpLeafName {
 
 function Get-FmpBootHistory {
     # Microsoft-Windows-Diagnostics-Performance/Operational: 100 = boot timing, 101-109 = components Windows flagged
-    # as slowing a boot. The channel is usually readable only by administrators; that is reported, never elevated.
+    # as slowing a boot. Access depends on the channel's effective permissions.
     param([System.Collections.IDictionary]$Ctx, [int]$Days = 60, [int]$MaxEvents = 200)
-    $rec = [ordered]@{ status = 'empty'; windowDays = $Days; boots = @(); contributors = @(); truncated = $false }
+    $channel = 'Microsoft-Windows-Diagnostics-Performance/Operational'
+    $rec = [ordered]@{ status = 'empty'; detail = 'no_events'; channel = $channel; windowDays = $Days; boots = @(); contributors = @(); truncated = $false }
+    try {
+        $log = Get-WinEvent -ListLog 'Microsoft-Windows-Diagnostics-Performance/Operational' -ErrorAction Stop
+        if ($null -eq $log) {
+            $rec.status = 'unsupported'; $rec.detail = 'channel_missing'
+        }
+        elseif ((Get-FmpValue $log 'IsEnabled') -eq $false) {
+            $rec.status = 'unknown'; $rec.detail = 'channel_disabled'
+        }
+    }
+    catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingLogsFound*') { $rec.status = 'unsupported'; $rec.detail = 'channel_missing' }
+    }
+    if ($rec.detail -in @('channel_missing', 'channel_disabled')) {
+        Add-FmpSubCheck -Ctx $Ctx -Id 'events.bootPerformance' -State $rec.status
+        return $rec
+    }
     $events = @()
     try {
         $bootCutoff = (Get-Date).AddDays(-$Days)
-        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Diagnostics-Performance/Operational'; Id = @(100, 101, 102, 103, 106, 109); StartTime = $bootCutoff } -MaxEvents $MaxEvents -ErrorAction Stop | Where-Object { $null -ne $_ })
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = $channel; Id = @(100, 101, 102, 103, 106, 109); StartTime = $bootCutoff } -MaxEvents $MaxEvents -ErrorAction Stop | Where-Object { $null -ne $_ })
     }
     catch {
         if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
             $rec.status = Resolve-FmpCollectorErrorState -ErrorRecord $_
+            $rec.detail = 'query_error'
+            if ($rec.status -eq 'access_denied') { $rec.detail = 'access_denied' }
+            if ($_.FullyQualifiedErrorId -like 'NoMatchingLogsFound*') { $rec.status = 'unsupported'; $rec.detail = 'channel_missing' }
             Add-FmpSubCheck -Ctx $Ctx -Id 'events.bootPerformance' -State $rec.status
             if ($rec.status -eq 'access_denied') {
-                Add-FmpLimitation -Ctx $Ctx -Key 'boot_log_needs_admin' -DetailText 'The Windows boot performance log is restricted to administrators; boot history was not verified.'
+                Add-FmpLimitation -Ctx $Ctx -Key 'boot_log_needs_admin' -DetailText 'Windows denied access to the boot performance log; boot history was not verified.'
             }
             return $rec
         }
@@ -92,8 +112,13 @@ function Get-FmpBootHistory {
     $rec.boots = @($boots.ToArray() | Sort-Object -Property { $_['at'] } -Descending | Select-Object -First 30)
     $rec.contributors = @($contrib.Values | Sort-Object -Property { $_['count'] } -Descending | Select-Object -First 15)
     $rec.truncated = ($events.Count -ge $MaxEvents)
-    if ($events.Count -gt 0) { $rec.status = 'ok' }
-    Add-FmpSubCheck -Ctx $Ctx -Id 'events.bootPerformance' -State 'pass' -Detail @{ boots = $boots.Count }
+    if ($events.Count -gt 0) {
+        $rec.status = 'ok'
+        $timed = @($rec.boots | Where-Object { (Get-FmpValue $_ 'bootMs') -gt 0 -and (Get-FmpValue $_ 'mainPathMs') -gt 0 }).Count
+        $rec.detail = if ($timed -ge 2) { 'available' } else { 'insufficient' }
+    }
+    $checkState = if ($rec.detail -eq 'available') { 'pass' } else { 'unknown' }
+    Add-FmpSubCheck -Ctx $Ctx -Id 'events.bootPerformance' -State $checkState -Detail @{ boots = $boots.Count }
     return $rec
 }
 

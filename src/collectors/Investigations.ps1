@@ -48,8 +48,8 @@ function ConvertFrom-FmpWerEventXml {
 }
 
 function Get-FmpWerSummary {
-    # Pure. One failure = one ReportId. Later records of the same id are re-sends, not new failures. When the read was
-    # truncated an older record may exist, so a report first seen recently is "indeterminate" instead of "new".
+    # Pure. One distinct ReportId = one deduplicated report. Its first observed log write is not the incident time.
+    # A truncated read may omit earlier records for that ID, so recent first appearance is indeterminate.
     param([object[]]$Records = @(), [object]$NowUtc, [double]$RecentHours = 48, [bool]$Truncated = $false, [int]$MaxItems = 40)
     $recentCut = (Get-FmpParsedDate $NowUtc).ToUniversalTime().AddDays(-$RecentHours / 24)
     $byRef = @{}
@@ -91,7 +91,7 @@ function Get-FmpWerSummary {
     # Kernel reports first: they are the ones correlated with graphics events, and the list is capped.
     $sorted = @($items.ToArray() | Sort-Object -Property @{ Expression = { if ($_['kind'] -in @('live_kernel', 'blue_screen')) { 0 } else { 1 } } }, @{ Expression = { $_['lastSeen'] }; Descending = $true }, @{ Expression = { $_['ref'] } })
     return [ordered]@{
-        records = $total; reports = $byRef.Count; unidentified = $unidentified; resendRecords = $resendRecords
+        examined = $Records.Count; records = $total; reports = $byRef.Count; unidentified = $unidentified; resendRecords = $resendRecords
         newRecent = $newRecent; resendRecent = $resendRecent; indeterminateRecent = $indeterminate
         recentHours = $RecentHours; readTruncated = $Truncated; byKind = $byKind
         reportsList = @($sorted | Select-Object -First $MaxItems)
@@ -100,7 +100,7 @@ function Get-FmpWerSummary {
 
 function Get-FmpWerEvents {
     param([datetime]$Since, [object]$NowUtc, [int]$MaxEvents = 500, [long]$BudgetMs = 10000)
-    $rec = [ordered]@{ state = 'empty'; truncated = $false; summary = $null }
+    $rec = [ordered]@{ state = 'empty'; truncated = $false; readLimitHit = $false; processingLimitHit = $false; summary = $null }
     $events = @()
     try {
         $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Windows Error Reporting'; Id = 1001; StartTime = $Since } -MaxEvents $MaxEvents -ErrorAction Stop | Where-Object { $null -ne $_ })
@@ -111,18 +111,18 @@ function Get-FmpWerEvents {
         $rec['state'] = Resolve-FmpCollectorErrorState -ErrorRecord $_
         return $rec
     }
-    $cut = ($events.Count -ge $MaxEvents)
+    $rec['readLimitHit'] = $events.Count -ge $MaxEvents
     $parsed = New-Object System.Collections.Generic.List[object]
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     foreach ($e in $events) {
-        if ($sw.ElapsedMilliseconds -gt $BudgetMs) { $cut = $true; break }
+        if ($sw.ElapsedMilliseconds -gt $BudgetMs) { $rec['processingLimitHit'] = $true; break }
         $w = ConvertFrom-FmpWerEventXml ([string]$e.ToXml())
         $ref = ''
         if ($null -ne $w['reportId']) { $ref = Get-FmpShortRef $w['reportId'] }
         $parsed.Add(@{ at = (Get-FmpValue $e 'TimeCreated'); kind = [string]$w['kind']; code = $w['code']; ref = $ref })
     }
-    $rec['truncated'] = $cut
-    $rec['summary'] = Get-FmpWerSummary -Records $parsed.ToArray() -NowUtc $NowUtc -Truncated $cut
+    $rec['truncated'] = $rec['readLimitHit'] -or $rec['processingLimitHit']
+    $rec['summary'] = Get-FmpWerSummary -Records $parsed.ToArray() -NowUtc $NowUtc -Truncated $rec['truncated']
     if ($parsed.Count -gt 0) { $rec['state'] = 'ok' }
     return $rec
 }
@@ -176,89 +176,70 @@ function Get-FmpTcpStateName {
 }
 
 function Get-FmpPortTrend {
-    # Pure. A few readings seconds apart can suggest a direction; they cannot predict exhaustion.
-    param([double[]]$Totals, [double]$RangeSize, [double]$HighPct = 80, [double]$ElevatedPct = 50, [double]$RisingMinPct = 1)
-    $out = [ordered]@{ usagePct = $null; growthPctOfRange = $null; trend = 'unknown'; risk = 'unknown' }
-    if ($Totals.Count -lt 2 -or $RangeSize -le 0) { return $out }
-    $last = $Totals[$Totals.Count - 1]
-    $delta = $last - $Totals[0]
-    $usage = [Math]::Round(100 * $last / $RangeSize, 1)
-    $growth = [Math]::Round(100 * $delta / $RangeSize, 2)
-    $up = $true; $down = $true
+    param([double[]]$Totals)
+    if ($Totals.Count -lt 2) { return 'unknown' }
+    $up = $false; $down = $false
     for ($i = 1; $i -lt $Totals.Count; $i++) {
-        if ($Totals[$i] -lt $Totals[$i - 1]) { $up = $false }
-        if ($Totals[$i] -gt $Totals[$i - 1]) { $down = $false }
+        if ($Totals[$i] -gt $Totals[$i - 1]) { $up = $true }
+        if ($Totals[$i] -lt $Totals[$i - 1]) { $down = $true }
     }
-    $trend = 'stable'
-    if ($up -and $growth -ge $RisingMinPct) { $trend = 'rising' } elseif ($down -and $growth -le (-$RisingMinPct)) { $trend = 'falling' }
-    $risk = 'normal'
-    if ($usage -ge $HighPct) { $risk = 'high' } elseif ($usage -ge $ElevatedPct -or ($trend -eq 'rising' -and $usage -ge ($ElevatedPct / 2))) { $risk = 'elevated' }
-    $out['usagePct'] = $usage; $out['growthPctOfRange'] = $growth; $out['trend'] = $trend; $out['risk'] = $risk
-    return $out
+    if ($up -and -not $down) { return 'rising' }
+    if ($down -and -not $up) { return 'falling' }
+    return 'stable'
 }
 
 function Get-FmpNetPortData {
-    # Counts only: state and owning process. Addresses and ports are never requested (the scanner enforces the property list).
-    param([int]$Samples = 3, [int]$IntervalSec = 5, [int]$TopOwners = 5, [double]$HighPct = 80, [double]$ElevatedPct = 50)
-    $rec = [ordered]@{ state = 'empty'; truncated = $false; rangeStart = $null; rangeSize = $null; rangeVaries = $false; udpRangeSize = $null
-        samples = @(); byState = [ordered]@{}; udpEndpoints = $null; topOwners = @(); usagePct = $null; growthPctOfRange = $null; trend = 'unknown'; risk = 'unknown' }
+    # Socket counts only. Addresses and ports are never requested (the scanner enforces the property list).
+    param([int]$Samples = 3, [int]$IntervalSec = 5, [int]$TopOwners = 5)
+    $rec = [ordered]@{ state = 'empty'; truncated = $false; tcpState = 'ok'; udpState = 'ok'
+        samples = @(); byState = [ordered]@{}; udpEndpoints = $null; topOwners = @(); trend = 'unknown' }
+    $sampleRows = New-Object System.Collections.Generic.List[object]
+    $totals = New-Object System.Collections.Generic.List[object]
+    $lastByPid = @{}
     try {
-        $sizes = New-Object System.Collections.Generic.List[object]
-        foreach ($s in @(Get-CimInstance -Namespace 'root\StandardCimv2' -ClassName MSFT_NetTCPSetting -Property SettingName, DynamicPortRangeStartPort, DynamicPortRangeNumberOfPorts -OperationTimeoutSec 15 -ErrorAction Stop | Where-Object { $null -ne $_ })) {
-            $n = ConvertTo-FmpNullableInt (Get-FmpValue $s 'DynamicPortRangeNumberOfPorts')
-            $st = ConvertTo-FmpNullableInt (Get-FmpValue $s 'DynamicPortRangeStartPort')
-            if ($null -ne $n -and $n -gt 0) { $sizes.Add(@{ n = $n; start = $st }) }
-        }
-        if ($sizes.Count -gt 0) {
-            # Profiles can differ and the profile of each connection is not read, so the smallest range is the safe reference.
-            $small = @($sizes.ToArray() | Sort-Object -Property { $_['n'] })[0]
-            $rec['rangeSize'] = $small['n']; $rec['rangeStart'] = $small['start']
-            $rec['rangeVaries'] = (@($sizes.ToArray() | ForEach-Object { $_['n'] } | Sort-Object -Unique).Count -gt 1)
-        }
-        foreach ($u in @(Get-CimInstance -Namespace 'root\StandardCimv2' -ClassName MSFT_NetUDPSetting -Property DynamicPortRangeStartPort, DynamicPortRangeNumberOfPorts -OperationTimeoutSec 15 -ErrorAction Stop | Where-Object { $null -ne $_ } | Select-Object -First 1)) {
-            $rec['udpRangeSize'] = ConvertTo-FmpNullableInt (Get-FmpValue $u 'DynamicPortRangeNumberOfPorts')
-        }
-        $sampleRows = New-Object System.Collections.Generic.List[object]
-        $totals = New-Object System.Collections.Generic.List[object]
-        $lastByPid = @{}
-        $lastStates = [ordered]@{}
         for ($i = 0; $i -lt $Samples; $i++) {
             $byPid = @{}
             $states = [ordered]@{}
-            $inUse = 0; $all = 0
+            $all = 0
             foreach ($c in @(Get-CimInstance -Namespace 'root\StandardCimv2' -ClassName MSFT_NetTCPConnection -Property State, OwningProcess -OperationTimeoutSec 15 -ErrorAction Stop | Where-Object { $null -ne $_ })) {
                 $all++
                 $name = Get-FmpTcpStateName (Get-FmpValue $c 'State')
                 if (-not $states.Contains($name)) { $states[$name] = 0 }
                 $states[$name]++
-                # A listening or merely bound socket does not consume one ephemeral port per connection.
-                if ($name -in @('listen', 'bound')) { continue }
-                $inUse++
                 $owner = ConvertTo-FmpNullableInt (Get-FmpValue $c 'OwningProcess')
-                if ($null -ne $owner) { if (-not $byPid.ContainsKey($owner)) { $byPid[$owner] = 0 }; $byPid[$owner]++ }
+                if ($null -ne $owner -and $owner -gt 0) {
+                    if (-not $byPid.ContainsKey($owner)) { $byPid[$owner] = 0 }
+                    $byPid[$owner]++
+                }
             }
-            $sampleRows.Add([ordered]@{ total = $all; inUse = $inUse; timeWait = $(if ($states.Contains('time_wait')) { $states['time_wait'] } else { 0 }) })
-            $totals.Add([double]$inUse)
+            $sampleRows.Add([ordered]@{ total = $all; timeWait = $(if ($states.Contains('time_wait')) { $states['time_wait'] } else { 0 }) })
+            $totals.Add([double]$all)
             $lastByPid = $byPid
-            $lastStates = $states
+            $rec['byState'] = $states
             if ($i -lt ($Samples - 1)) { Start-Sleep -Seconds $IntervalSec }
         }
-        $rec['samples'] = $sampleRows.ToArray()
-        $rec['byState'] = $lastStates
+    }
+    catch { $rec['tcpState'] = Resolve-FmpCollectorErrorState -ErrorRecord $_ }
+    $rec['samples'] = $sampleRows.ToArray()
+    $rec['trend'] = Get-FmpPortTrend -Totals ([double[]]$totals.ToArray())
+    try {
         $rec['udpEndpoints'] = @(Get-CimInstance -Namespace 'root\StandardCimv2' -ClassName MSFT_NetUDPEndpoint -Property OwningProcess -OperationTimeoutSec 15 -ErrorAction Stop | Where-Object { $null -ne $_ }).Count
-        $names = @{}
+    }
+    catch { $rec['udpState'] = Resolve-FmpCollectorErrorState -ErrorRecord $_ }
+
+    $names = @{}
+    if ($lastByPid.Count -gt 0) {
         try { foreach ($p in @(Get-Process -ErrorAction Stop | Where-Object { $null -ne $_ })) { $names[[int](Get-FmpValue $p 'Id')] = Get-FmpCleanString (Get-FmpValue $p 'ProcessName') } }
         catch { $names = @{} }
-        $owners = New-Object System.Collections.Generic.List[object]
-        foreach ($ownerPid in @($lastByPid.Keys)) { $owners.Add([ordered]@{ pid = [int]$ownerPid; name = $names[[int]$ownerPid]; connections = $lastByPid[$ownerPid] }) }
-        $rec['topOwners'] = @($owners.ToArray() | Sort-Object -Property @{ Expression = { $_['connections'] }; Descending = $true }, @{ Expression = { $_['pid'] } } | Select-Object -First $TopOwners)
-        if ($null -ne $rec['rangeSize']) {
-            $t = Get-FmpPortTrend -Totals ([double[]]$totals.ToArray()) -RangeSize ([double]$rec['rangeSize']) -HighPct $HighPct -ElevatedPct $ElevatedPct
-            $rec['usagePct'] = $t['usagePct']; $rec['growthPctOfRange'] = $t['growthPctOfRange']; $rec['trend'] = $t['trend']; $rec['risk'] = $t['risk']
-        }
-        $rec['state'] = 'ok'
     }
-    catch { $rec['state'] = Resolve-FmpCollectorErrorState -ErrorRecord $_ }
+    $owners = New-Object System.Collections.Generic.List[object]
+    foreach ($ownerPid in @($lastByPid.Keys)) { $owners.Add([ordered]@{ pid = [int]$ownerPid; name = $names[[int]$ownerPid]; connections = $lastByPid[$ownerPid] }) }
+    $rec['topOwners'] = @($owners.ToArray() | Sort-Object -Property @{ Expression = { $_['connections'] }; Descending = $true }, @{ Expression = { $_['pid'] } } | Select-Object -First $TopOwners)
+    if ($sampleRows.Count -gt 0 -or $null -ne $rec['udpEndpoints']) {
+        $rec['state'] = 'ok'
+        $rec['truncated'] = $rec['tcpState'] -ne 'ok' -or $rec['udpState'] -ne 'ok'
+    }
+    elseif ($rec['tcpState'] -ne 'ok') { $rec['state'] = $rec['tcpState'] }
     return $rec
 }
 
@@ -462,31 +443,29 @@ function Get-FmpConfirmPeakData {
 }
 
 function Get-FmpStorageReliabilityData {
-    # Usually needs administrator rights. Denied access is reported and never elevated. The counters carry no dates.
-    param([int]$MaxDisks = 8)
-    $rec = [ordered]@{ state = 'empty'; truncated = $false; disks = @() }
-    try {
-        $rows = New-Object System.Collections.Generic.List[object]
-        foreach ($pd in @(Get-PhysicalDisk -ErrorAction Stop | Where-Object { $null -ne $_ } | Select-Object -First $MaxDisks)) {
-            $r = @(Get-StorageReliabilityCounter -PhysicalDisk $pd -ErrorAction Stop | Where-Object { $null -ne $_ } | Select-Object -First 1)
-            if ($r.Count -eq 0) { continue }
-            $rows.Add([ordered]@{
-                diskNumber = ConvertTo-FmpNullableInt (Get-FmpValue $pd 'DeviceId')
-                temperatureC = ConvertTo-FmpNullableDouble (Get-FmpValue $r[0] 'Temperature')
-                temperatureMaxC = ConvertTo-FmpNullableDouble (Get-FmpValue $r[0] 'TemperatureMax')
-                readErrorsTotal = ConvertTo-FmpNullableDouble (Get-FmpValue $r[0] 'ReadErrorsTotal')
-                writeErrorsTotal = ConvertTo-FmpNullableDouble (Get-FmpValue $r[0] 'WriteErrorsTotal')
-                readLatencyMaxMs = ConvertTo-FmpNullableDouble (Get-FmpValue $r[0] 'ReadLatencyMax')
-                writeLatencyMaxMs = ConvertTo-FmpNullableDouble (Get-FmpValue $r[0] 'WriteLatencyMax')
-                wearPct = ConvertTo-FmpNullableDouble (Get-FmpValue $r[0] 'Wear')
-                powerOnHours = ConvertTo-FmpNullableDouble (Get-FmpValue $r[0] 'PowerOnHours')
-            })
-        }
-        $rec['disks'] = $rows.ToArray()
-        if ($rows.Count -gt 0) { $rec['state'] = 'ok' }
+    # Reuse the same audit's readings, including denied and partial sources.
+    param([object]$Diagnostic)
+    $rows = New-Object System.Collections.Generic.List[object]
+    $denied = $false; $errorSeen = $false; $unsupported = $false
+    $state = 'empty'
+    foreach ($d in @(Get-FmpValue $Diagnostic 'storage.physicalDisks' | Where-Object { $null -ne $_ })) {
+        $r = Get-FmpValue $d 'reliability'
+        $metrics = Get-FmpValue $r 'metrics'
+        $sources = @((Get-FmpValue $r 'sources.counters'), (Get-FmpValue $r 'sources.association'))
+        if ($sources -contains 'access_denied') { $denied = $true }
+        if ($sources -contains 'error') { $errorSeen = $true }
+        if ($sources -contains 'unsupported') { $unsupported = $true }
+        if ($null -eq $metrics -or (Get-FmpEntries $metrics).Count -eq 0) { continue }
+        $rows.Add([ordered]@{ diskNumber = (Get-FmpValue $d 'osDiskNumber'); diskRef = (Get-FmpValue $d 'diskRef')
+            temperatureC = (Get-FmpValue $metrics 'Temperature'); powerOnHours = (Get-FmpValue $metrics 'PowerOnHours')
+            wearPct = (Get-FmpValue $metrics 'Wear'); readErrorsTotal = (Get-FmpValue $metrics 'ReadErrorsTotal')
+            writeErrorsTotal = (Get-FmpValue $metrics 'WriteErrorsTotal') })
     }
-    catch { $rec['state'] = Resolve-FmpCollectorErrorState -ErrorRecord $_ }
-    return $rec
+    if ($rows.Count -gt 0) { $state = 'ok' }
+    elseif ($denied) { $state = 'access_denied' }
+    elseif ($errorSeen) { $state = 'error' }
+    elseif ($unsupported) { $state = 'unsupported' }
+    return [ordered]@{ state = $state; truncated = ((Get-FmpValue $Diagnostic 'storage.smart.truncatedReliability') -eq $true); disks = $rows.ToArray() }
 }
 
 function Invoke-FmpInvestigation {
@@ -502,10 +481,10 @@ function Invoke-FmpInvestigation {
             if ($Depth -ceq 'deep') { $max = 1500 }
             return Get-FmpWerEvents -Since $since -NowUtc ([DateTime]::UtcNow) -MaxEvents $max -BudgetMs $BudgetMs
         }
-        'net_ports' { return Get-FmpNetPortData -HighPct ([double](Get-FmpValue $Config 'diagnosis.thresholds.portUsageHighPct' -Default 80)) -ElevatedPct ([double](Get-FmpValue $Config 'diagnosis.thresholds.portUsageElevatedPct' -Default 50)) }
+        'net_ports' { return Get-FmpNetPortData }
         'service_hosts' { return Get-FmpServiceHostData -Hosts @(Get-FmpSvchostTargets $Diagnostic) }
         'gpu_use' { return Get-FmpGpuUseData }
-        'storage_reliability' { return Get-FmpStorageReliabilityData }
+        'storage_reliability' { return Get-FmpStorageReliabilityData -Diagnostic $Diagnostic }
         'confirm_peak' { return Get-FmpConfirmPeakData -Families @(Get-FmpPeakFamilies $Facts) -Config $Config }
     }
     return [ordered]@{ state = 'unsupported'; truncated = $false }

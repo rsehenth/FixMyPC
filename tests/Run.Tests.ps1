@@ -699,6 +699,9 @@ Assert-FmpEqual -Name 'nenhum dado: risco indeterminado' -Expected 'undetermined
 # Analysis-only (Full) findings never raise the base risk.
 $advOnly = Invoke-FmpFixture -Fixture 'advanced-mixed.json' -Mode 'full'
 Assert-FmpEqual -Name 'achados so da Completa nao elevam o risco-base' -Expected 'none_detected' -Actual $advOnly.Score.riskLevel
+$advHtml = Get-FmpRenderedHtml -Result $advOnly -Lang 'en'
+$advSummary = if ($advHtml -match '(?s)<section[^>]+id="summary"[^>]*>(.*?)</section>') { $Matches[1] } else { '' }
+Assert-FmpTrue -Name 'resumo com nota 100 apresenta achados extras e risco delimitado a nota-base' -Condition ($advOnly.Score.score -eq 100 -and $advSummary -match 'Additional analysis' -and $advSummary -match 'Risk in scoring checks' -and $advSummary -notmatch 'No risk detected')
 
 # HTML: risk shown apart from the score; the cap is explained; excluded category is labelled.
 $b1Html = Get-FmpRenderedHtml -Result $b1
@@ -1236,8 +1239,8 @@ $null = $r10En -match '(?s)<div class="score-card tone-provisional[^"]*">(.*?)</
 $r10CardEn = [string]$Matches[1]
 Assert-FmpTrue -Name 'R1 PT-BR: cartao nao diz "nenhum problema" quando ha achado' -Condition (-not $r10CardPt.Contains('Nenhum problema') -and $r10CardPt.Contains('1 achado nas verifica') -and $r10CardPt.Contains('incompleta'))
 Assert-FmpTrue -Name 'R1 EN: cartao nao diz "no problem" quando ha achado' -Condition (-not $r10CardEn.Contains('No problem') -and $r10CardEn.Contains('1 finding in the checks') -and $r10CardEn.Contains('incomplete'))
-Assert-FmpTrue -Name 'R2 PT-BR: singular "1 achado" e unidade de segundos no resumo' -Condition ($r10Pt -match '<p class="lead">[^<]* em [0-9,]+ segundos\. [^<]*: 1 achado, ' -and $r10Pt -notmatch '1 achados')
-Assert-FmpTrue -Name 'R2 EN: singular "1 finding" e unidade de segundos no resumo' -Condition ($r10En -match '<p class="lead">[^<]* in [0-9.]+ seconds\. [^<]*: 1 finding, ' -and $r10En -notmatch '1 findings')
+Assert-FmpTrue -Name 'R2 PT-BR: singular "1 achado" e unidade de segundos no resumo' -Condition ($r10Pt -match '<p class="lead">1 achado, [^<]*[0-9,]+ segundos\.' -and $r10Pt -notmatch '1 achados')
+Assert-FmpTrue -Name 'R2 EN: singular "1 finding" e unidade de segundos no resumo' -Condition ($r10En -match '<p class="lead">1 finding, [^<]*[0-9.]+ seconds\.' -and $r10En -notmatch '1 findings')
 Assert-FmpTrue -Name 'R2 tempo por modulo com unidade ms e coluna Duracao' -Condition ($r10En.Contains('<th scope="col">Duration</th>') -and $r10En -match '>\d[\d,.]* ms<' -and $r10Pt.Contains('Dura&#231;&#227;o'))
 Assert-FmpTrue -Name 'R3 SMART inacessivel: estado do provedor nao certifica integridade fisica' -Condition ($r10Pt.Contains('n&#227;o certifica a integridade f&#237;sica') -and $r10En.Contains('does not certify the physical integrity') -and $locEn.'table.health' -eq 'Health (reported by Windows)' -and $locPt.'table.health' -match 'informada pelo Windows')
 Assert-FmpTrue -Name 'R4 log com status ok aparece como consulta concluida, nao como OK' -Condition ($r10Pt.Contains('<span class="st ok">Consulta conclu&#237;da</span>') -and $r10En.Contains('<span class="st ok">Query completed</span>'))

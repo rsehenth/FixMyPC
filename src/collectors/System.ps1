@@ -169,7 +169,7 @@ function Get-FmpSystemData {
 
         # ---- Physical disks (no serial numbers) ----
         try {
-            $disks = @(Get-CimInstance -ClassName Win32_DiskDrive -OperationTimeoutSec 15 -ErrorAction Stop | Where-Object { $null -ne $_ })
+            $disks = @(Get-CimInstance -ClassName Win32_DiskDrive -Property Index, Model, Size, Status, InterfaceType -OperationTimeoutSec 15 -ErrorAction Stop | Where-Object { $null -ne $_ })
             $list = New-Object System.Collections.Generic.List[object]
             $i = 0
             foreach ($d in $disks) {

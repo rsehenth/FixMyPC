@@ -206,7 +206,10 @@ function Get-FmpDiagGraphicsTimeoutQuestion {
     if ($paired -gt 0 -or $days.Count -ge 2) { $answer = 'yes' }
     elseif ($kernel -gt 0 -or $driver.Count -gt 0) { $answer = 'partial' }
     $conf = 'medium'
-    if ((Get-FmpValue $wer 'truncated') -eq $true) { $conf = 'low'; $lims = @('diag.lim.wer_truncated') + $lims }
+    if ((Get-FmpValue $wer 'truncated') -eq $true) {
+        $conf = 'low'; $lims = @('diag.lim.wer_truncated') + $lims
+        if ($answer -eq 'no') { $answer = 'unknown' }
+    }
     return New-FmpDiagQuestion -Id 'graphics_timeout' -Area 'graphics' -Answer $answer -Confidence $conf -Source 'investigations.wer_events' -Window 'history' -Values $vals -Limitations $lims -Alternatives $alts
 }
 
@@ -235,7 +238,7 @@ function Get-FmpDiagWerQuestion {
     if ([int](Get-FmpValue $s 'unidentified' -Default 0) -gt 0) { $lims += 'diag.lim.wer_unidentified' }
     $answer = 'no'
     if ($newRecent -gt 0) { $answer = 'yes' } elseif ($reports -gt 0) { $answer = 'partial' }
-    elseif ((Get-FmpValue $wer 'truncated') -eq $true) { $answer = 'unknown' }
+    elseif ((Get-FmpValue $wer 'truncated') -eq $true -or [int](Get-FmpValue $s 'unidentified' -Default 0) -gt 0) { $answer = 'unknown' }
     return New-FmpDiagQuestion -Id 'wer_failures' -Area 'stability' -Answer $answer -Confidence $conf -Source 'investigations.wer_events' -Window 'history' -Values $vals -Limitations $lims
 }
 
@@ -244,26 +247,16 @@ function Get-FmpDiagPortsCurrentQuestion {
     $net = Get-FmpValue $D 'investigations.results.net_ports'
     if ($null -eq $net) { return $null }
     $state = [string](Get-FmpValue $net 'state')
-    if ($state -ne 'ok' -or $null -eq (Get-FmpValue $net 'usagePct')) {
+    if ($state -ne 'ok') {
         if ($state -notin @('access_denied', 'unsupported', 'error')) { $state = 'unknown' }
-        return New-FmpDiagQuestion -Id 'ports_current' -Area 'network' -Answer $state -Confidence 'low' -Source 'investigations.net_ports' -Window 'none' -Values ([ordered]@{}) -Limitations @('diag.lim.ports_owner_history')
+        return New-FmpDiagQuestion -Id 'ports_current' -Area 'network' -Answer $state -Confidence 'low' -Source 'investigations.net_ports' -Window 'none' -Values ([ordered]@{})
     }
     $samples = @(Get-FmpValue $net 'samples' | Where-Object { $null -ne $_ })
-    $inUse = $null
-    if ($samples.Count -gt 0) { $inUse = Get-FmpValue $samples[$samples.Count - 1] 'inUse' }
-    $owners =@(Get-FmpValue $net 'topOwners' | Where-Object { $null -ne $_ } | Select-Object -First 3 | ForEach-Object {
-        $ownerName = [string](Get-FmpValue $_ 'name')
-        if ($ownerName -eq '') { $ownerName = 'PID ' + (Get-FmpValue $_ 'pid') }
-        $ownerName + ' (' + (Get-FmpValue $_ 'connections') + ')'
-    }) -join ', '
-    $trend = [string](Get-FmpValue $net 'trend')
-    $vals = [ordered]@{ usagePct = (Get-FmpValue $net 'usagePct'); inUse = [string]$inUse; rangeSize = [string](Get-FmpValue $net 'rangeSize'); trendKey = $trend; trend = $trend; owners = $owners }
-    $risk = [string](Get-FmpValue $net 'risk')
-    $answer = 'no'
-    if ($risk -eq 'high') { $answer = 'yes' } elseif ($risk -eq 'elevated') { $answer = 'partial' }
+    $total = $null
+    if ($samples.Count -gt 0) { $total = Get-FmpValue $samples[$samples.Count - 1] 'total' }
+    $vals = [ordered]@{ tcp = $total; udp = (Get-FmpValue $net 'udpEndpoints') }
     $lims = @('diag.lim.ports_approximate', 'diag.lim.ports_owner_history', 'diag.lim.window_only')
-    if ((Get-FmpValue $net 'rangeVaries') -eq $true) { $lims += 'diag.lim.ports_range_varies' }
-    return New-FmpDiagQuestion -Id 'ports_current' -Area 'network' -Answer $answer -Confidence 'medium' -Source 'investigations.net_ports' -Window 'snapshot' -Values $vals -Limitations $lims -Alternatives @('diag.alt.port_heavy_app')
+    return New-FmpDiagQuestion -Id 'ports_current' -Area 'network' -Answer 'unknown' -Confidence 'low' -Source 'investigations.net_ports' -Window 'snapshot' -Values $vals -Limitations $lims
 }
 
 function Get-FmpDiagStorageDeviceQuestion {
@@ -314,7 +307,10 @@ function Add-FmpDiagInvestigationSupport {
             $text = @($Map | Select-Object -First 4 | ForEach-Object { '#' + $_['diskNumber'] + ' (' + $_['events'] + 'x)' }) -join ', '
             Add-FmpDiagSupport -Question $byId['storage_signals'] -Key 'diag.sup.storage_device' -Values ([ordered]@{ disks = $text })
         }
-        $rel = @(Get-FmpValue $D 'investigations.results.storage_reliability.disks' | Where-Object { $null -ne $_ })
+        $rel = @(Get-FmpValue $D 'investigations.results.storage_reliability.disks' | Where-Object {
+            $null -ne (Get-FmpValue $_ 'diskNumber') -and
+                ($null -ne (Get-FmpValue $_ 'readErrorsTotal') -or $null -ne (Get-FmpValue $_ 'writeErrorsTotal'))
+        })
         if ($rel.Count -gt 0) {
             $text = @($rel | Select-Object -First 4 | ForEach-Object { '#' + (Get-FmpValue $_ 'diskNumber') + ': ' + (Get-FmpValue $_ 'readErrorsTotal') + '/' + (Get-FmpValue $_ 'writeErrorsTotal') }) -join ', '
             Add-FmpDiagSupport -Question $byId['storage_signals'] -Key 'diag.sup.storage_reliability' -Values ([ordered]@{ disks = $text })

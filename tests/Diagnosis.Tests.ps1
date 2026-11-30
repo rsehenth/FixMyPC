@@ -367,6 +367,21 @@ Assert-FmpEqual -Name 'um reinicio isolado: parcial' -Expected 'partial' -Actual
 Assert-FmpEqual -Name 'evento isolado nao vira conclusao forte' -Expected 'weak' -Actual $ci.Dx['conclusion']
 $crGeneral = Invoke-FmpDx -Doc (Get-FmpFixtureDoc 'diag-crash-recurring.json') -Symptom 'slow'
 Assert-FmpEqual -Name 'para lentidao, estabilidade tem relevancia media' -Expected 'medium' -Actual (Get-FmpQ $crGeneral.Dx 'crash_history')['relevance']
+$appsOnly = Get-FmpFixtureDoc 'diag-crash-recurring.json'
+$at = $appsOnly['run']['finishedAt']
+$appsOnly.events.restartContext = @{ items = @() }
+$appsOnly.events.logs.System.groups = @(@{ provider = 'Service Control Manager'; eventId = 7031; count = 7; firstSeen = $at; lastSeen = $at })
+$appsOnly.events.logs.Application.groups = @(
+    @{ provider = 'Application Error'; eventId = 1000; count = 19; firstSeen = $at; lastSeen = $at }
+    @{ provider = 'Application Hang'; eventId = 1002; count = 1; firstSeen = $at; lastSeen = $at }
+)
+foreach ($lang in @('pt-BR', 'en')) {
+    $r = Invoke-FmpDx -Doc $appsOnly -Symptom 'crash' -Lang $lang
+    $question = Get-FmpQ $r.Dx 'crash_history'
+    Assert-FmpTrue -Name ('instabilidade distingue contagens por tipo: ' + $lang) -Condition ($question.answer -eq 'partial' -and $question.values.restarts -eq 0 -and $question.values.bugchecks -eq 0 -and $question.values.appCrashes -eq 19 -and $question.values.appHangs -eq 1 -and $question.values.serviceCrashes -eq 7)
+    $actions = @($r.Dx.keyFindings | Where-Object { $_.id -eq 'crash_history' })[0].whatToDo
+    Assert-FmpTrue -Name ('recomendacoes de aplicativos e servicos sem reinicios ou telas azuis: ' + $lang) -Condition ($actions -match 'app|aplicativ' -and $actions -match 'serv' -and $actions -notmatch 'restart|reinici|blue.screen|tela azul')
+}
 
 # =====================================================================
 Start-FmpSuite 'F. CPU sustentada x pico, memoria pressionada x cache normal, disco ocupado x erro'
@@ -392,6 +407,14 @@ $errDoc['events']['logs']['System']['groups'] = @([ordered]@{ provider = 'disk';
 $er = Invoke-FmpDx -Doc $errDoc -Symptom 'slow'
 Assert-FmpTrue -Name 'erro historico de disco: erros=sim, ocupado=nao (sao coisas diferentes)' -Condition ((Get-FmpQ $er.Dx 'storage_errors')['answer'] -eq 'yes' -and (Get-FmpQ $er.Dx 'storage_busy')['answer'] -eq 'no')
 Assert-FmpTrue -Name 'erro de disco sugere backup primeiro' -Condition (@($er.Dx['nextSteps']) -contains 'diag.next.backup')
+$readDoc = Get-FmpFixtureDoc 'diag-healthy-full.json'
+$readDoc.observation.disks.items = @(@{ name = '4 D:'; intervals = 12; activeIntervals = 3; readLatencyMs = @{ avg = 37.1; p90 = 41; count = 3 }; writeLatencyMs = @{ count = 0 } })
+$readDoc.storage.physicalDisks = @(@{ osDiskNumber = 4; diskType = 'hdd' })
+$latency = @(Get-FmpDiagStorageQuestions $readDoc $ruleConfig)[1]
+Assert-FmpTrue -Name '37.1 ms de leitura em D: continua sinal parcial com tamanho da amostra e midia verificada' -Condition ($latency.answer -eq 'partial' -and $latency.values.readAvgMs -eq 37.1 -and $latency.values.readIntervals -eq 3 -and $latency.values.mediaKey -eq 'hdd')
+$readDoc.storage.physicalDisks += @{ osDiskNumber = 4; diskType = 'sata_ssd' }
+$ambiguousLatency = @(Get-FmpDiagStorageQuestions $readDoc $ruleConfig)[1]
+Assert-FmpTrue -Name 'correspondencia ambigua de D: nao atribui a midia' -Condition ($ambiguousLatency.values.mediaKey -eq 'unknown' -and $ambiguousLatency.confidence -eq 'low')
 
 # =====================================================================
 Start-FmpSuite 'G. Sem problemas, inventario normal, dados ausentes, provedores indisponiveis, modo Rapido'

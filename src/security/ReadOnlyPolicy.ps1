@@ -24,7 +24,8 @@
 # command: anything outside the list is a violation.
 $script:FmpAllowedCommands = @{
     'Get-CimInstance'           = @('ClassName', 'Namespace', 'Filter', 'Property', 'OperationTimeoutSec', 'ErrorAction', 'ErrorVariable')
-    'Get-WinEvent'              = @('FilterHashtable', 'MaxEvents', 'Oldest', 'ErrorAction')
+    'Get-WinEvent'              = @('FilterHashtable', 'ListLog', 'MaxEvents', 'Oldest', 'ErrorAction')
+    'Get-CimAssociatedInstance' = @('InputObject', 'Association', 'ResultClassName', 'OperationTimeoutSec', 'ErrorAction')
     'Get-Process'               = @('ErrorAction')
     'Get-Volume'                = @('ErrorAction')
     'Get-PhysicalDisk'          = @('ErrorAction')
@@ -204,6 +205,7 @@ $script:FmpDataFunctions = @{
     'Get-FmpStartupData'               = 'dict'
     'Get-FmpPerformanceData'           = 'dict'
     'Get-FmpStorageData'               = 'dict'
+    'ConvertTo-FmpReliabilityMetrics'  = 'dict'
     'Get-FmpAdvancedData'              = 'dict'
     'Get-FmpObservationData'           = 'dict'
     'Get-FmpBootHistory'               = 'dict'
@@ -278,6 +280,8 @@ $script:FmpAllowedCimClasses = @(
 $script:FmpAllowedCimNamespaces = @('root\cimv2', 'root\SecurityCenter2', 'root\wmi', 'root\StandardCimv2')
 # These classes also expose addresses, ports or adapter identifiers. -Property is mandatory, literal and limited to this list.
 $script:FmpRestrictedCimProperties = @{
+    'MSStorageDriver_FailurePredictStatus' = @('InstanceName', 'Active', 'PredictFailure', 'Reason')
+    'Win32_DiskDrive' = @('Index', 'Model', 'Size', 'Status', 'InterfaceType', 'PNPDeviceID', 'SerialNumber')
     'MSFT_NetTCPConnection' = @('State', 'OwningProcess')
     'MSFT_NetUDPEndpoint'   = @('OwningProcess')
     'MSFT_NetTCPSetting'    = @('SettingName', 'DynamicPortRangeStartPort', 'DynamicPortRangeNumberOfPorts')
@@ -935,6 +939,16 @@ function Get-FmpQueryProblems {
     $problems = New-Object System.Collections.Generic.List[string]
     $cmdArgs = @(Get-FmpCommandArguments $Command)
     if ($Name -eq 'Get-WinEvent') {
+        $metadata = @($cmdArgs | Where-Object { $_.name -eq 'ListLog' })
+        if ($metadata.Count -gt 0) {
+            $other = @($cmdArgs | Where-Object { $_.name -notin @('ListLog', 'ErrorAction') })
+            $logs = @(Get-FmpLiteralStrings $metadata[0].value $Bindings $Chain)
+            if ($metadata.Count -ne 1 -or $other.Count -gt 0 -or $logs.Count -ne 1 -or
+                $logs[0] -cne 'Microsoft-Windows-Diagnostics-Performance/Operational') {
+                $problems.Add('-ListLog permits only the exact boot performance channel')
+            }
+            return $problems.ToArray()
+        }
         $filter = $null
         $oldest = $false
         $maxEvents = $null
@@ -976,6 +990,7 @@ function Get-FmpQueryProblems {
     elseif ($Name -eq 'Get-CimInstance') {
         $class = $null
         $propertyArg = $null
+        $namespace = ''
         foreach ($a in $cmdArgs) {
             if ($null -eq $a.name) { $problems.Add('Get-CimInstance positional argument'); continue }
             if ($a.name -eq 'ClassName') { $class = $a.value }
@@ -983,6 +998,7 @@ function Get-FmpQueryProblems {
             elseif ($a.name -eq 'Namespace') {
                 $ns = @(Get-FmpLiteralStrings $a.value $Bindings $Chain)
                 if ($ns.Count -ne 1 -or [string]$ns[0] -notin $script:FmpAllowedCimNamespaces) { $problems.Add('namespace not allowed: ' + $a.value.Extent.Text) }
+                if ($ns.Count -eq 1) { $namespace = [string]$ns[0] }
             }
             elseif ($a.name -eq 'Filter') {
                 $f = $a.value
@@ -995,11 +1011,34 @@ function Get-FmpQueryProblems {
         if ($null -ne $class) { $cv = @(Get-FmpLiteralStrings $class $Bindings $Chain) }
         if ($cv.Count -ne 1 -or [string]$cv[0] -notin $script:FmpAllowedCimClasses) { $problems.Add('class not allowed or not literal') }
         elseif ($script:FmpRestrictedCimProperties.ContainsKey([string]$cv[0])) {
+            if ($cv[0] -eq 'MSStorageDriver_FailurePredictStatus' -and $namespace -ne 'root\wmi') { $problems.Add('failure prediction requires root\wmi') }
             $restricted = $script:FmpRestrictedCimProperties[[string]$cv[0]]
             $props = @()
             if ($null -ne $propertyArg) { $props = @(Get-FmpLiteralStrings $propertyArg $Bindings $Chain) }
             if ($props.Count -eq 0) { $problems.Add('class requires a literal -Property list: ' + $cv[0]) }
             foreach ($pn in $props) { if ([string]$pn -cnotin $restricted) { $problems.Add('property not allowed: ' + $pn) } }
+        }
+    }
+    elseif ($Name -eq 'Get-CimAssociatedInstance') {
+        $required = @{ Association = 'MSFT_PhysicalDiskToStorageReliabilityCounter'; ResultClassName = 'MSFT_StorageReliabilityCounter' }
+        foreach ($key in $required.Keys) {
+            $arg = @($cmdArgs | Where-Object { $_.name -eq $key })
+            if ($arg.Count -ne 1 -or $arg[0].value -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
+                $arg[0].value.Value -cne $required[$key]) { $problems.Add('invalid storage association parameter: ' + $key) }
+        }
+        $inputArg = @($cmdArgs | Where-Object { $_.name -eq 'InputObject' })
+        $positional = @($cmdArgs | Where-Object { $null -eq $_.name })
+        if ($inputArg.Count -ne 1 -or $inputArg[0].value -isnot [System.Management.Automation.Language.VariableExpressionAst] -or $positional.Count -gt 0) {
+            $problems.Add('storage association requires an explicit InputObject variable')
+        }
+        else {
+            # Only the storage collector's inventory loop can supply input. This also prevents pipeline input.
+            $loop = $Command.Parent
+            while ($null -ne $loop -and $loop -isnot [System.Management.Automation.Language.ForEachStatementAst]) { $loop = $loop.Parent }
+            if ($null -eq $loop -or $loop.Variable.VariablePath.UserPath -ne $inputArg[0].value.VariablePath.UserPath -or
+                $loop.Condition.Extent.Text -cne '$pds' -or $Command.Parent.PipelineElements[0] -ne $Command) {
+                $problems.Add('storage association input must be the physical disk inventory loop variable')
+            }
         }
     }
     return $problems.ToArray()
@@ -1187,7 +1226,10 @@ function Test-FmpScriptCompliance {
                 Add-FmpViolation -Type 'pipeline_path_input' -Detail $name -Line $line
             }
         }
-        elseif ($name -in @('Get-WinEvent', 'Get-CimInstance')) {
+        elseif ($name -in @('Get-WinEvent', 'Get-CimInstance', 'Get-CimAssociatedInstance')) {
+            if ($name -eq 'Get-CimAssociatedInstance' -and ($Role -ne 'collector' -or (Split-Path -Path $Path -Leaf) -cne 'Storage.ps1')) {
+                Add-FmpViolation -Type 'command_role' -Detail $name -Line $line
+            }
             foreach ($queryProblem in @(Get-FmpQueryProblems -Command $cmd -Name $name -Bindings $bindings -Chain @(Get-FmpScopeChain $cmd))) {
                 Add-FmpViolation -Type 'query_not_allowed' -Detail ($name + ': ' + $queryProblem) -Line $line
             }

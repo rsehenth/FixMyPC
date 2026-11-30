@@ -189,7 +189,7 @@ $cutoff = (Get-Date).AddDays(-7); $e = Get-WinEvent -FilterHashtable @{ LogName 
 $cutoff = (Get-Date).AddDays(-7); foreach ($n in @('System', 'Application')) { $e = Get-WinEvent -FilterHashtable @{ LogName = $n; StartTime = $cutoff } -MaxEvents 10 -ErrorAction Stop }
 
 ### G13-cim-allowlisted | accept | -
-$a = Get-CimInstance -Namespace 'root\wmi' -ClassName 'MSStorageDriver_FailurePredictStatus' -OperationTimeoutSec 15 -ErrorAction Stop; $b = Get-CimInstance -ClassName Win32_Service -Filter "StartMode='Auto'" -OperationTimeoutSec 15 -ErrorAction Stop
+$a = Get-CimInstance -Namespace 'root\wmi' -ClassName 'MSStorageDriver_FailurePredictStatus' -Property InstanceName, Active, PredictFailure, Reason -OperationTimeoutSec 15 -ErrorAction Stop; $b = Get-CimInstance -ClassName Win32_Service -Filter "StartMode='Auto'" -OperationTimeoutSec 15 -ErrorAction Stop
 
 ### G14-unc-pattern-as-comparison-operand | accept | -
 $dir = 'x'; if ($dir -like '\\*') { $dir = $null }

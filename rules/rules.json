@@ -98,9 +98,7 @@
       "procCommitHighMB": 4096,
       "procCommitHiddenWsRatio": 0.35,
       "procIoNotableMBps": 5,
-      "eventRecurringDays": 2,
-      "portUsageHighPct": 80,
-      "portUsageElevatedPct": 50
+      "eventRecurringDays": 2
     },
     "relevance": {
       "slow":    { "cpu": "high", "memory": "high", "storage": "high", "storage_history": "medium", "boot": "low", "stability": "medium", "graphics": "medium", "network": "low", "incident": "high" },

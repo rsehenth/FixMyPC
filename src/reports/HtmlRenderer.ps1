@@ -461,7 +461,7 @@ function Get-FmpFindingsSectionHtml {
 # Executive summary (score, coverage, confidence, severity counts)
 # ---------------------------------------------------------------------
 function Get-FmpSummaryBodyHtml {
-    param([object]$Score, [object]$Ordered, [string]$Intro)
+    param([object]$Score, [object]$Ordered, [string]$Intro, [object]$Dx, [object]$Storage)
     $status = [string](Get-FmpValue -Data $Score -Path 'status')
     $statusLabel = Get-FmpText ('score.status.' + $status)
     $scoreVal = Get-FmpValue -Data $Score -Path 'score'
@@ -531,8 +531,21 @@ function Get-FmpSummaryBodyHtml {
         [void]$sb.Append('<div class="' + $covClass + '" aria-hidden="true"><span style="width:' + (ConvertTo-FmpHtmlAttr (Get-FmpPctWidth $cov)) + '%"></span></div>')
     }
     else { [void]$sb.Append('<span class="na">' + (Get-FmpEsc (Get-FmpText 'report.value.unavailable')) + '</span>') }
-    [void]$sb.Append('</dd></div><div><dt>' + (Get-FmpEsc (Get-FmpText 'report.summary.confidence')) + '</dt><dd class="cap">' + (Get-FmpEsc (Get-FmpText ('confidence.' + $conf))) + '</dd></div></dl>')
+    [void]$sb.Append('</dd></div><div><dt>' + (Get-FmpEsc (Get-FmpText 'report.summary.confidence')) + '</dt><dd class="cap">' + (Get-FmpEsc (Get-FmpText ('confidence.' + $conf))) + '</dd></div>')
+    if ($null -ne $Dx) {
+        $dxCoverage = Get-FmpValue $Dx 'coveragePct'
+        $dxCovText = Get-FmpText 'report.value.unavailable'
+        if ($null -ne $dxCoverage) { $dxCovText = Format-FmpPercent -Value $dxCoverage -Language $script:FmpLanguage }
+        [void]$sb.Append('<div><dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.coverage')) + '</dt><dd>' + (Get-FmpEsc $dxCovText) + '</dd></div>')
+    }
+    [void]$sb.Append('</dl>')
     [void]$sb.Append('<p class="small muted">' + (Get-FmpEsc (Get-FmpText 'report.summary.coverage.note')) + '</p>')
+    $limitedDisks = @(Get-FmpValue $Storage 'physicalDisks' | Where-Object {
+        $null -ne (Get-FmpValue $_ 'reliability') -and (Get-FmpValue $_ 'reliability.coverage') -ne 'available'
+    }).Count
+    if ($limitedDisks -gt 0) {
+        [void]$sb.Append('<p class="small"><a href="#storage">' + (Get-FmpEsc (Get-FmpText 'report.summary.storageLimited' -Vals @($limitedDisks))) + '</a></p>')
+    }
 
     # Findings by severity (base score findings only): proportional bar + legend.
     $baseList = @($Ordered.base)
@@ -559,18 +572,19 @@ function Get-FmpSummaryBodyHtml {
 
     # Main observations: the most relevant findings, linked to the details.
     [void]$sb.Append('<h3>' + (Get-FmpEsc (Get-FmpText 'report.summary.observations')) + '</h3>')
-    if ($baseList.Count -eq 0) {
+    $observationList = @($baseList + @($Ordered.extra))
+    if ($observationList.Count -eq 0) {
         [void]$sb.Append('<p>' + (Get-FmpEsc (Get-FmpText 'report.summary.noFindings')) + '</p>')
     }
     else {
         [void]$sb.Append('<ol class="observations">')
-        foreach ($e in ($baseList | Select-Object -First 3)) {
+        foreach ($e in ($observationList | Select-Object -First 3)) {
             $esev = [string](Get-FmpValue -Data $e.f -Path 'severity')
             [void]$sb.Append('<li class="' + (ConvertTo-FmpHtmlAttr $esev) + '"><a href="#' + (ConvertTo-FmpHtmlAttr $e.id) + '">' + (Get-FmpEsc (Get-FmpFindingTitle -F $e.f)) + '</a> ' + (Get-FmpSeverityBadge -Severity $esev) + '</li>')
         }
         [void]$sb.Append('</ol>')
-        if ($baseList.Count -gt 3) {
-            [void]$sb.Append('<p class="small muted">' + (Get-FmpEsc (Get-FmpText 'report.summary.observation.more' -Vals @((Get-FmpNum -Value ($baseList.Count - 3))))) + '</p>')
+        if ($observationList.Count -gt 3) {
+            [void]$sb.Append('<p class="small muted">' + (Get-FmpEsc (Get-FmpText 'report.summary.observation.more' -Vals @((Get-FmpNum -Value ($observationList.Count - 3))))) + '</p>')
         }
     }
     [void]$sb.Append('</div></div>')
@@ -813,6 +827,57 @@ function Get-FmpUsageItemHtml {
     return $sb.ToString()
 }
 
+function Get-FmpWindowsDiskStateText {
+    param([string]$State)
+    $localized = Get-FmpOptionalText ('report.storage.windowsState.' + $State)
+    if ($null -ne $localized -and $localized -ne '') { return $localized }
+    return $State
+}
+
+function Get-FmpDiskReliabilityHtml {
+    param([object]$Disk)
+    $r = Get-FmpValue $Disk 'reliability'
+    $coverage = [string](Get-FmpValue $r 'coverage' -Default 'unavailable')
+    $model = Get-FmpValue $Disk 'friendlyName' -Default (Get-FmpText 'report.value.unavailable')
+    $diskRef = [string](Get-FmpValue $Disk 'diskRef')
+    $refText = Get-FmpText 'report.storage.rowRef' -Vals @((Get-FmpValue $Disk 'index'))
+    if ($diskRef -match '^device-([0-9]+)$') { $refText = Get-FmpText 'report.storage.deviceRef' -Vals @($Matches[1]) }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('<article class="kv-card disk-card"><h4>' + (Get-FmpEsc $model) + '</h4><p class="small muted">' + (Get-FmpEsc $refText) + '</p>')
+    [void]$sb.Append('<dl class="kv">')
+    [void]$sb.Append((Get-FmpKvRow (Get-FmpText 'table.type') (Get-FmpText ('report.storage.type.' + [string](Get-FmpValue $Disk 'diskType' -Default 'unknown')))))
+    [void]$sb.Append((Get-FmpKvRow (Get-FmpText 'table.bus') (Get-FmpValue $Disk 'busType')))
+    $healthText = Get-FmpWindowsDiskStateText (Get-FmpValue $Disk 'healthStatus')
+    [void]$sb.Append((Get-FmpKvRow (Get-FmpText 'report.storage.windowsHealth') $healthText))
+    [void]$sb.Append((Get-FmpKvRow (Get-FmpText 'report.storage.reliability') (Get-FmpText ('report.storage.coverage.' + $coverage))))
+    [void]$sb.Append((Get-FmpKvRow (Get-FmpText 'report.storage.dataConfidence') (Get-FmpText ('confidence.' + [string](Get-FmpValue $r 'confidence' -Default 'low')))))
+    $prediction = Get-FmpValue $r 'predictFailure'
+    $predictState = 'unverified'
+    if ($prediction -eq $true) { $predictState = 'yes' } elseif ($prediction -eq $false) { $predictState = 'no' }
+    [void]$sb.Append((Get-FmpKvRow (Get-FmpText 'report.storage.prediction') (Get-FmpText ('report.storage.prediction.' + $predictState))))
+    foreach ($metric in (Get-FmpEntries (Get-FmpValue $r 'metrics'))) {
+        $key = [string]$metric.Key
+        $source = [string](Get-FmpValue $r ('metricSources.' + $key))
+        $metricLabel = Get-FmpOptionalText ('report.storage.metric.' + $key)
+        if ($null -eq $metricLabel -or $metricLabel -eq '') { continue }
+        $metricText = Get-FmpNum -Value $metric.Value -Decimals 0
+        if ($source -in @('counters', 'association')) { $metricText += ' ' + [char]0x00B7 + ' ' + (Get-FmpText ('report.storage.source.' + $source)) }
+        [void]$sb.Append((Get-FmpKvRow $metricLabel $metricText))
+    }
+    [void]$sb.Append('</dl><ul class="disk-sources small">')
+    foreach ($source in @('counters', 'association', 'prediction')) {
+        $state = [string](Get-FmpValue $r ('sources.' + $source))
+        if ($state -in @('', 'not_collected')) { continue }
+        [void]$sb.Append('<li>' + (Get-FmpEsc (Get-FmpText ('report.storage.source.' + $source))) + ' ' + (Get-FmpStatusBadge -State $state) + '</li>')
+    }
+    [void]$sb.Append('</ul>')
+    $kind = if ($predictState -eq 'yes') { 'warn' } else { 'neutral' }
+    $note = if ($predictState -eq 'yes') { 'predicted' } else { $coverage }
+    [void]$sb.Append((Get-FmpCalloutHtml -Kind $kind -Text (Get-FmpText ('report.storage.conclusion.' + $note))))
+    [void]$sb.Append('</article>')
+    return $sb.ToString()
+}
+
 function Get-FmpStorageSectionHtml {
     param([object]$D)
     $sb = New-Object System.Text.StringBuilder
@@ -826,7 +891,7 @@ function Get-FmpStorageSectionHtml {
         foreach ($v in $vols) {
             $health = Get-FmpValue -Data $v -Path 'healthStatus'
             $healthTxt = Get-FmpText 'report.storage.unknownHealth'
-            if ($null -ne $health -and ([string]$health) -ne '') { $healthTxt = (Get-FmpText 'table.health') + ': ' + [string]$health }
+            if ($null -ne $health -and ([string]$health) -ne '') { $healthTxt = (Get-FmpText 'table.health') + ': ' + (Get-FmpWindowsDiskStateText $health) }
             $extra = '<span>' + (Get-FmpEsc $healthTxt) + '</span>'
             $op = Get-FmpValue -Data $v -Path 'operationalStatus'
             if ($null -ne $op -and ([string]$op) -ne '') { $extra += '<span>' + (Get-FmpEsc ((Get-FmpText 'table.status') + ': ' + [string]$op)) + '</span>' }
@@ -835,6 +900,18 @@ function Get-FmpStorageSectionHtml {
         [void]$sb.Append('</ul>')
     }
     [void]$sb.Append('<h3>' + (Get-FmpEsc (Get-FmpText 'report.storage.disks')) + '</h3>')
+    $disks = @(Get-FmpValue $D 'storage.physicalDisks')
+    $cards = @($disks | Where-Object { $null -ne (Get-FmpValue $_ 'reliability') })
+    if ($cards.Count -gt 0) {
+        [void]$sb.Append('<p class="small muted">' + (Get-FmpEsc (Get-FmpText 'report.storage.cardsNote')) + '</p>')
+        if ((Get-FmpValue $D 'storage.smart.truncatedReliability') -eq $true) {
+            [void]$sb.Append('<p class="small muted">' + (Get-FmpEsc (Get-FmpText 'report.storage.countersCap')) + '</p>')
+        }
+        [void]$sb.Append('<div class="disk-grid">')
+        foreach ($disk in $cards) { [void]$sb.Append((Get-FmpDiskReliabilityHtml $disk)) }
+        [void]$sb.Append('</div>')
+        return $sb.ToString()
+    }
     [void]$sb.Append((ConvertTo-FmpTable -Rows (Get-FmpValue -Data $D -Path 'storage.physicalDisks') -Columns @(
         @{ k = 'friendlyName'; h = 'table.name' }, @{ k = 'mediaType'; h = 'table.type' },
         @{ k = 'busType'; h = 'table.bus' }, @{ k = 'healthStatus'; h = 'table.health' },
@@ -1152,7 +1229,7 @@ function Get-FmpLimitationsSectionHtml {
 }
 
 function Get-FmpRecommendationsSectionHtml {
-    param([object]$Analysis)
+    param([object]$Analysis, [object]$Diagnostic)
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append('<p class="small muted">' + (Get-FmpEsc (Get-FmpText 'report.recommendations.intro')) + '</p>')
     [void]$sb.Append('<ul class="limits">')
@@ -1166,7 +1243,9 @@ function Get-FmpRecommendationsSectionHtml {
             [void]$sb.Append('<li class="small">' + (Get-FmpEsc $h) + '</li>')
         }
     }
-    foreach ($g in (Get-FmpText 'report.recommendations.generic' -Vals @())) {
+    $actions = @(Get-FmpValue $Diagnostic 'diagnosis.keyFindings' | Where-Object { (Get-FmpValue $_ 'kind') -eq 'question' } | ForEach-Object { Get-FmpValue $_ 'whatToDo' })
+    foreach ($g in @($actions + @(Get-FmpText 'report.recommendations.generic' -Vals @()))) {
+        if ([string]::IsNullOrWhiteSpace([string]$g)) { continue }
         [void]$sb.Append('<li class="small">' + (Get-FmpEsc $g) + '</li>')
     }
     [void]$sb.Append('</ul>')
@@ -1192,7 +1271,7 @@ function Get-FmpPrivacyNextSectionHtml {
         [void]$sb.Append('<p class="small muted">' + (Get-FmpEsc (Get-FmpText 'report.privacy.truncatedNotice' -Vals @((Get-FmpNum -Value $tcList.Count), ($tcLabels -join '; ')))) + '</p>')
     }
     [void]$sb.Append('<div class="two-col"><div><h3>' + (Get-FmpEsc (Get-FmpText 'report.section.recommendations')) + '</h3>')
-    [void]$sb.Append((Get-FmpRecommendationsSectionHtml -Analysis $Analysis))
+    [void]$sb.Append((Get-FmpRecommendationsSectionHtml -Analysis $Analysis -Diagnostic $Diagnostic))
     [void]$sb.Append('</div><div><h3>' + (Get-FmpEsc (Get-FmpText 'report.review.title')) + '</h3><ul class="limits">')
     foreach ($s in (Get-FmpText 'report.review.steps' -Vals @())) {
         [void]$sb.Append('<li class="small">' + (Get-FmpEsc $s) + '</li>')
@@ -1282,13 +1361,16 @@ function Get-FmpDiagnosisSectionHtml {
     $cov = Get-FmpValue $Dx 'coveragePct'
     $covText = Get-FmpText 'report.value.unavailable'
     if ($null -ne $cov) { $covText = Format-FmpPercent -Value $cov -Language $script:FmpLanguage }
-    [void]$sb.Append('<div><dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.coverage')) + '</dt><dd>' + (Get-FmpEsc $covText) + ' <span class="sub">' + (Get-FmpEsc (Get-FmpText ('confidence.' + [string](Get-FmpValue $Score 'confidence')))) + '</span></dd></div>')
+    [void]$sb.Append('<div><dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.coverage')) + '</dt><dd>' + (Get-FmpEsc $covText) + '</dd></div>')
     [void]$sb.Append('</dl>')
 
     [void]$sb.Append('<h3>' + (Get-FmpEsc (Get-FmpText 'report.diag.observed')) + '</h3><ul class="diag-q">')
     foreach ($q in @(Get-FmpValue $Dx 'questions')) {
         if ([string](Get-FmpValue $q 'relevance') -eq 'low') { continue }
-        [void]$sb.Append('<li>' + (Get-FmpDiagAnswerBadge -Answer ([string](Get-FmpValue $q 'answer'))) + ' <span>' + (Get-FmpEsc (Get-FmpValue $q 'text')) + '</span></li>')
+        $window = [string](Get-FmpValue $q 'window')
+        $period = ''
+        if ($window -in @('history', 'observation', 'snapshot')) { $period = ' <span class="evidence-period">' + (Get-FmpEsc (Get-FmpText ('report.diag.windowKind.' + $window))) + '</span>' }
+        [void]$sb.Append('<li>' + (Get-FmpDiagAnswerBadge -Answer ([string](Get-FmpValue $q 'answer'))) + ' <span>' + (Get-FmpEsc (Get-FmpValue $q 'text')) + $period + '</span></li>')
     }
     [void]$sb.Append('</ul>')
 
@@ -1485,6 +1567,14 @@ function Get-FmpInvestigationsHtml {
     if ([string](Get-FmpValue $wer 'state') -in @('ok', 'empty')) {
         $s = Get-FmpValue $wer 'summary'
         [void]$sb.Append('<h3>' + (Get-FmpEsc (Get-FmpText 'report.wer.title')) + '</h3>')
+        $recordCount = Get-FmpValue $s 'records' -Default 0
+        $examined = Get-FmpValue $s 'examined' -Default $recordCount
+        [void]$sb.Append('<p class="small">' + (Get-FmpEsc (Get-FmpText 'report.wer.counts' -Vals @(
+            (Get-FmpNum $examined), (Get-FmpNum (Get-FmpValue $s 'reports' -Default 0)), (Get-FmpNum (Get-FmpValue $s 'resendRecords' -Default 0))
+        ))) + '</p>')
+        if ((Get-FmpValue $wer 'truncated') -eq $true -or (Get-FmpValue $s 'readTruncated') -eq $true) {
+            [void]$sb.Append((Get-FmpCalloutHtml -Kind 'warn' -Text (Get-FmpText 'report.wer.truncated')))
+        }
         $kindRows = New-Object System.Collections.Generic.List[object]
         foreach ($k in (Get-FmpEntries (Get-FmpValue $s 'byKind'))) {
             $kindRows.Add([ordered]@{ kind = (Get-FmpText ('report.wer.kind.' + [string]$k.Key)); reports = (Get-FmpValue $k.Value 'reports'); records = (Get-FmpValue $k.Value 'records'); newRecent = (Get-FmpValue $k.Value 'newRecent') })
@@ -1533,9 +1623,17 @@ function Get-FmpInvestigationsHtml {
         [void]$sb.Append('<h3>' + (Get-FmpEsc (Get-FmpText 'report.net.title')) + '</h3>')
         if ([string](Get-FmpValue $net 'state') -eq 'ok') {
             $samples = @(Get-FmpValue $net 'samples' | Where-Object { $null -ne $_ })
-            $inUse = $null
-            if ($samples.Count -gt 0) { $inUse = Get-FmpValue $samples[$samples.Count - 1] 'inUse' }
-            [void]$sb.Append('<p class="small">' + (Get-FmpEsc (Get-FmpText 'report.net.summary' -Vals @((Get-FmpNum -Value $inUse -Decimals 0), (Get-FmpNum -Value (Get-FmpValue $net 'rangeSize') -Decimals 0), (Get-FmpNum -Value (Get-FmpValue $net 'usagePct')), (Get-FmpText ('diag.trend.' + [string](Get-FmpValue $net 'trend')))))) + '</p>')
+            $totalTcp = $null
+            if ($samples.Count -gt 0) { $totalTcp = Get-FmpValue $samples[$samples.Count - 1] 'total' }
+            $totalUdp = Get-FmpValue $net 'udpEndpoints'
+            if ($null -ne $totalTcp) {
+                [void]$sb.Append('<p class="small">' + (Get-FmpEsc (Get-FmpText 'report.net.tcp' -Vals @((Get-FmpNum -Value $totalTcp -Decimals 0), (Get-FmpText ('diag.trend.' + [string](Get-FmpValue $net 'trend' -Default 'unknown')))))) + '</p>')
+            }
+            else { [void]$sb.Append('<p class="small">' + (Get-FmpEsc (Get-FmpText 'report.net.tcpUnavailable')) + ' ' + (Get-FmpStatusBadge -State (Get-FmpValue $net 'tcpState' -Default 'unknown')) + '</p>') }
+            if ($null -ne $totalUdp) {
+                [void]$sb.Append('<p class="small">' + (Get-FmpEsc (Get-FmpText 'report.net.udp' -Vals @((Get-FmpNum -Value $totalUdp -Decimals 0)))) + '</p>')
+            }
+            else { [void]$sb.Append('<p class="small">' + (Get-FmpEsc (Get-FmpText 'report.net.udpUnavailable')) + ' ' + (Get-FmpStatusBadge -State (Get-FmpValue $net 'udpState' -Default 'unknown')) + '</p>') }
             $stateRows = New-Object System.Collections.Generic.List[object]
             foreach ($k in (Get-FmpEntries (Get-FmpValue $net 'byState'))) { $stateRows.Add([ordered]@{ state = [string]$k.Key; count = $k.Value }) }
             [void]$sb.Append((ConvertTo-FmpTable -Rows @($stateRows.ToArray() | Sort-Object -Property @{ Expression = { $_['count'] }; Descending = $true }) -Columns @(
@@ -1568,7 +1666,7 @@ function Get-FmpInvestigationsHtml {
     }
 
     $rel = Get-FmpValue $inv 'results.storage_reliability'
-    if ($null -ne $rel) {
+    if ($null -ne $rel -and $null -eq (Get-FmpValue $D 'storage.smart.source')) {
         [void]$sb.Append('<h3>' + (Get-FmpEsc (Get-FmpText 'report.rel.title')) + '</h3>')
         $relRows = @(Get-FmpValue $rel 'disks' | Where-Object { $null -ne $_ } | ForEach-Object { [ordered]@{ disk = ('#' + (Get-FmpValue $_ 'diskNumber')); temp = (Get-FmpValue $_ 'temperatureC'); tempMax = (Get-FmpValue $_ 'temperatureMaxC'); readErr = (Get-FmpValue $_ 'readErrorsTotal'); writeErr = (Get-FmpValue $_ 'writeErrorsTotal'); wearPct = (Get-FmpValue $_ 'wearPct'); hours = (Get-FmpValue $_ 'powerOnHours') } })
         if ($relRows.Count -gt 0) {
@@ -1638,6 +1736,14 @@ function Get-FmpObservationSectionHtml {
     if ($null -ne $bp) {
         [void]$sb.Append('<h3>' + (Get-FmpEsc (Get-FmpText 'report.obs.boots')) + '</h3>')
         $bst = [string](Get-FmpValue $bp 'status')
+        $channel = Get-FmpValue $bp 'channel' -Default 'Microsoft-Windows-Diagnostics-Performance/Operational'
+        [void]$sb.Append('<p class="small muted">' + (Get-FmpEsc (Get-FmpText 'report.boot.source' -Vals @($channel))) + '</p>')
+        $detail = [string](Get-FmpValue $bp 'detail')
+        if ($detail -in @('channel_missing', 'channel_disabled', 'no_events', 'access_denied', 'query_error', 'insufficient')) {
+            [void]$sb.Append((Get-FmpCalloutHtml -Kind 'neutral' -Text (Get-FmpText ('report.boot.detail.' + $detail))))
+            $lastBoot = Get-FmpValue $D 'system.os.lastBootAt'
+            if ($null -ne $lastBoot) { [void]$sb.Append('<p class="small">' + (Get-FmpEsc (Get-FmpText 'report.boot.last' -Vals @((Get-FmpShortDate -Iso $lastBoot)))) + '</p>') }
+        }
         if ($bst -in @('ok', 'empty')) {
             $bRows = New-Object System.Collections.Generic.List[object]
             foreach ($b in @(Get-FmpValue $bp 'boots')) {
@@ -1652,7 +1758,7 @@ function Get-FmpObservationSectionHtml {
                 @{ k = 'name'; h = 'table.name' }, @{ k = 'kind'; h = 'report.obs.col.kind' }, @{ k = 'count'; h = 'report.obs.col.count' },
                 @{ k = 'maxDegradationMs'; h = 'report.obs.col.degradationMs' })))
         }
-        else {
+        elseif ([string]::IsNullOrEmpty($detail)) {
             [void]$sb.Append('<p>' + (Get-FmpStatusBadge -State $bst) + ' ' + (Get-FmpEsc (Get-FmpText 'report.obs.bootUnavailable')) + '</p>')
         }
     }
@@ -1800,7 +1906,7 @@ function Get-FmpHtmlReportText {
         (Get-FmpNum -Value ($checks.Count - $findings.Count - $unknownCount))
     )
     [void]$sb.Append((Get-FmpPanelOpen -Id 'summary' -TitleKey 'report.section.summary' -Assets $assets -IconKey 'overview'))
-    [void]$sb.Append((Get-FmpSummaryBodyHtml -Score $Score -Ordered $ordered -Intro $summaryIntro))
+    [void]$sb.Append((Get-FmpSummaryBodyHtml -Score $Score -Ordered $ordered -Intro $summaryIntro -Dx $dx -Storage (Get-FmpValue $Diagnostic 'storage')))
     [void]$sb.Append('</section>')
 
     # ---- Layer 2: technical details ----

@@ -22,8 +22,12 @@ Or user scope: `~/.claude/skills/fixmypc/`. The directory must keep this name (`
   installed Claude Code (2.1.330) could not run in this environment (the CLI session was not authenticated), so argument
   passing is **not yet verified on a real installation**.
 
-`SKILL.md` instructs the agent to: welcome the person, offer **Quick** (`-Mode simple`) or **Full** (`-Mode full`),
-ask the symptom for the Full audit, run the planner, show its authorization request and wait for an explicit answer:
+Use the first-message script in `SKILL.md`. Follow the person's explicit language choice or use PT-BR for a Portuguese
+conversation and EN for an English conversation. Ask when unclear. Start with the welcome, explain that FIX MY PC is
+free and open source, name the Windows problems it investigates, explain local evidence and the HTML report, then state
+the read-only policy. Offer the two localized audit options through the question tool and ask which they prefer. Ask
+the symptom for a Full audit, then display the planner's authorization request and wait for the explicit answer.
+Pass `-Language pt-BR` or `-Language en` explicitly and keep that language through the final explanation.
 
 ```powershell
 powershell -NoProfile -NonInteractive -File <skill-dir>\fixmypc.ps1 -Plan -Mode <simple|full> -Symptom <general|boot|slow|crash> -Language <pt-BR|en> [-DuringProblem yes|no|unknown] [-IncidentAt <yyyy-MM-ddTHH:mm|during-run>] [-IncidentToleranceMinutes <1-720>] [-Depth <standard|deep>] [-OutDir "<fresh-absolute-local-dir>"]

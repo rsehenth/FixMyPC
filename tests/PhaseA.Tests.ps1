@@ -368,7 +368,7 @@ $net = Invoke-FmpDx -Doc (New-CatalogDoc -Records $ports)
 $qNet = Get-Q $net 'network_ports'
 Assert-FmpEqual -Name 'portas em dias distintos = historico recorrente' -Expected 'yes' -Actual $qNet['answer']
 Assert-FmpEqual -Name 'portas ficam na janela historica' -Expected 'history' -Actual $qNet['window']
-Assert-FmpTrue -Name 'portas: texto separa historico de estado atual' -Condition ([string]$qNet['text'] -match 'uso atual de portas não foi medido')
+Assert-FmpTrue -Name 'portas: texto separa historico de estado atual' -Condition ($qNet.window -eq 'history' -and $qNet.text -match 'TCP.*4231.*UDP.*4266' -and $qNet.text -notmatch 'uso atual')
 $short = Invoke-FmpDx -Doc (New-CatalogDoc -Records @() -OldestAt $refEnd.AddDays(-3))
 Assert-FmpEqual -Name 'sem eventos e com retencao curta = inconclusivo, nunca "nao"' -Expected 'unknown' -Actual (Get-Q $short 'graphics_events')['answer']
 $clean = Invoke-FmpDx -Doc (New-CatalogDoc -Records @() -Absent @('nvlddmkm'))
