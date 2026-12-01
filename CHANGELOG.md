@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.3-preview - candidate (unreleased)
+## 0.2.3-preview - 2026-12-01
 
 Quality release driven by the 0.2.2-preview physical audits. No collector,
 query, native SMART reader, score weight or penalty changed; no new data is

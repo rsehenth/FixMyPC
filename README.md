@@ -283,7 +283,7 @@ report says "not verified" and the tool does not elevate.
 
 ### Install the skill from source
 
-After `v0.2.3-preview` is published, in PowerShell choose one destination:
+Install the `v0.2.3-preview` release tag. In PowerShell, choose one destination:
 
 ```powershell
 # Codex (user scope)

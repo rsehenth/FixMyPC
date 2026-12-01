@@ -297,7 +297,7 @@ privilégios de administrador: sem eles o relatório informa "não verificado" e
 
 ### Instalar a skill a partir do código-fonte
 
-Após a publicação de `v0.2.3-preview`, escolha um destino no PowerShell:
+Instale a partir da tag de release `v0.2.3-preview`. No PowerShell, escolha um destino:
 
 ```powershell
 # Codex (usuário)
