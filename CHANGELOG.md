@@ -38,6 +38,14 @@ collected. The JSON stays compatible: fields were only added.
   name), so a card no longer leaves half a page empty; long table values wrap at
   `\`, `.`, `_` and camelCase boundaries (invisible `<wbr>`) instead of mid-word;
   the "how to review" steps name the labels the findings actually show.
+- Found by the authorized physical Full run: an unexpected restart with no blue
+  screen is titled "unexpected restarts" (not "...or blue screens"); when Windows
+  flagged the power button before every restart, the hypothesis says it may have
+  been a forced power-off instead of "system instability". Disks idle during the
+  observation are reported as not measurable and no longer turn a normal latency
+  measurement on the active disk into "inconclusive". The score reading says when
+  part of the history also produced base-score findings. Methodology lists print in
+  two columns, so the report no longer ends on a page holding only its last lines.
 
 ### Changed
 - First page: an overview with score, coverage, confidence, findings (base score

@@ -528,6 +528,8 @@ function Get-FmpScoreReadingText {
         $c = Get-FmpDxCounts $Dx
         $eventFindings = @(@($Ordered.base) | Where-Object { [string](Get-FmpValue $_.f 'category') -eq 'events' }).Count
         if ($c.crash -and $eventFindings -eq 0) { $parts.Add((Get-FmpText 'report.score.reading.historyNotScored')) }
+        # Part of the same history also produced base-score findings: say so instead of "not part of the base score".
+        elseif ($c.history -gt 0 -and $eventFindings -gt 0) { $parts.Add((Get-FmpText 'report.score.reading.historyPartlyScored' -Vals @((Get-FmpNum -Value $eventFindings)))) }
         elseif ($c.history -gt 0) { $parts.Add((Get-FmpText 'report.score.reading.history')) }
     }
     $scoreVal = ConvertTo-FmpNullableDouble (Get-FmpValue $Score 'score')

@@ -446,4 +446,8 @@ td.nw { white-space: nowrap; overflow-wrap: normal; }
   .disk-sources { display: flex; flex-wrap: wrap; gap: 2px 14px; list-style: none; padding: 0; margin: 4px 0; }
   .qtable td:first-child { width: 34%; }
   .qmeta, .qalt { font-size: 8pt; }
+  /* Methodology is reference material at the end: two-column lists keep its tail from spilling onto a near-empty page. */
+  #methodology ul.limits { columns: 2; column-gap: 8mm; margin: 4px 0; }
+  #methodology ul.limits li { break-inside: avoid; margin: 2px 0; }
+  #methodology h3 { margin-top: 10px; }
 }

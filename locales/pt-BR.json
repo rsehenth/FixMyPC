@@ -1194,10 +1194,10 @@
   "diag.crash.lastRestart": "Última reinicialização inesperada: {at}.",
   "diag.crash.dotnetPaired": "{n} das {timed} falhas de aplicativo com horário registrado {n?tem|têm} um registro .NET Runtime (1026) no mesmo instante: provavelmente o mesmo incidente anotado por duas fontes, não falhas adicionais.",
   "diag.crash.nearService": "{n} {n?falha de aplicativo ocorreu|falhas de aplicativo ocorreram} a até 60 s de uma falha de serviço; proximidade no tempo não demonstra causa.",
-  "diag.q.crash_history.title.restarts": "Reinicializações inesperadas ou telas azuis registradas",
+  "diag.q.crash_history.title.restarts": "Reinicializações inesperadas registradas",
   "diag.q.crash_history.title.hardware": "Erros de hardware registrados pelo Windows",
   "diag.q.crash_history.title.apps": "Falhas de aplicativos e serviços registradas",
-  "diag.f.crash_history.hypothesis.restarts": "Há sinais de instabilidade do sistema. Os registros não identificam sozinhos a peça ou o software responsável.",
+  "diag.f.crash_history.hypothesis.restarts": "O Windows foi reiniciado sem um desligamento correto. Os registros sozinhos não distinguem queda de energia, botão de força, travamento ou falha de hardware.",
   "diag.f.crash_history.hypothesis.hardware": "O Windows registrou erros de hardware (WHEA). Muitos são corrigidos automaticamente, e os registros não identificam sozinhos o componente com defeito.",
   "diag.f.crash_history.hypothesis.apps": "As falhas se restringem a aplicativos e serviços e podem envolver o próprio programa, um complemento ou uma dependência (como o .NET). Sem reinicializações inesperadas ou telas azuis, estes registros não indicam falha geral do Windows.",
   "diag.lim.latency_small_sample": "Poucos intervalos com atividade de disco foram medidos; a confiança desta leitura é baixa.",
@@ -1226,5 +1226,12 @@
   "report.glance.smartOk": "sem alerta crítico nos indicadores lidos",
   "report.glance.smartAttention": "há indicadores de atenção",
   "limit.smart_prediction_provider_unavailable.allNative": "SMART nativo forneceu métricas em {0?o único disco identificado|todos os {0} discos identificados}. A previsão de falha WMI/CIM ficou indisponível ou incompleta; consulte os cartões para os estados dos contadores Windows e da associação CIM. A cobertura de atributos pode ser parcial e os indicadores não garantem ausência de falhas.",
-  "report.storage.cardContinued": "{0} · leituras do dispositivo e fontes"
+  "report.storage.cardContinued": "{0} · leituras do dispositivo e fontes",
+  "diag.q.crash_history.title.bluescreens": "Reinicializações inesperadas ou telas azuis registradas",
+  "diag.crash.noBugchecks": "Nenhuma tela azul foi registrada no período.",
+  "diag.crash.powerButton": "{restarts?Nessa reinicialização|Em {n} das {restarts} reinicializações}, o Windows registrou o botão de energia pressionado.",
+  "diag.f.crash_history.hypothesis.bluescreens": "Há sinais de instabilidade do sistema. Os registros não identificam sozinhos a peça ou o software responsável.",
+  "diag.f.crash_history.hypothesis.powerButton": "O Windows registrou o botão de energia pressionado antes de cada reinicialização inesperada: pode ter sido um desligamento forçado por alguém. Sem telas azuis, estes registros sozinhos não indicam instabilidade do sistema.",
+  "diag.q.storage_slow.noIdle": "Os tempos de resposta ficaram baixos nos discos com atividade (leitura {readAvgMs} ms e gravação {writeAvgMs} ms no disco {disk}); {idleDisks} {idleDisks?disco ficou|discos ficaram} sem atividade na janela e não {idleDisks?pôde|puderam} ser {idleDisks?medido|medidos}.",
+  "report.score.reading.historyPartlyScored": "Há ocorrências históricas na investigação que merecem revisão; {0} {0?achado da nota-base trata|achados da nota-base tratam} do mesmo histórico de eventos, com a penalidade indicada em cada um."
 }

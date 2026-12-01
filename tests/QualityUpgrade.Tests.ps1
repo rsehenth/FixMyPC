@@ -89,7 +89,7 @@ function New-SynGroup {
 function New-SynDoc {
     # Quick ('simple') or Full document with 4 disks, $NativeCount of them read natively, and a 7-day history of
     # application/service failures without restarts. AppCrashes/DotNet/Services drive the stability cases.
-    param([string]$Mode = 'simple', [int]$NativeCount = 4, [int]$AppCrashes = 15, [int]$DotNet = 12, [int]$Services = 7, [int]$Hangs = 1, [int]$Restarts = 0)
+    param([string]$Mode = 'simple', [int]$NativeCount = 4, [int]$AppCrashes = 15, [int]$DotNet = 12, [int]$Services = 7, [int]$Hangs = 1, [int]$Restarts = 0, [int]$PowerButton = 0, [int]$BugChecks = 0)
     $fx = Read-FmpJsonFile -Path (Join-Path $root 'tests\fixtures\diag-healthy-full.json')
     $doc = ConvertTo-FmpSerializable -Value $fx.Data
     $end = [datetime]::new(2026, 11, 19, 12, 1, 12, [DateTimeKind]::Utc)
@@ -110,6 +110,8 @@ function New-SynDoc {
     $sysGroups = @()
     if ($Services -gt 0) { $sysGroups += (New-SynGroup 'Service Control Manager' 7031 $svc) }
     if ($Restarts -gt 0) { $sysGroups += (New-SynGroup 'Microsoft-Windows-Kernel-Power' 41 @(for ($i = 0; $i -lt $Restarts; $i++) { $end.AddDays(-1 - $i) }) 1) }
+    if ($BugChecks -gt 0) { $sysGroups += (New-SynGroup 'BugCheck' 1001 @(for ($i = 0; $i -lt $BugChecks; $i++) { $end.AddDays(-1 - $i).AddMinutes(1) })) }
+    $doc['events']['restartContext'] = [ordered]@{ items = @(for ($i = 0; $i -lt $Restarts; $i++) { [ordered]@{ at = $end.AddDays(-1 - $i).ToString('yyyy-MM-ddTHH:mm:ssZ'); powerButton = ($i -lt $PowerButton); bugcheck = ($i -lt $BugChecks) } }) }
     $doc['events']['logs']['Application'] = [ordered]@{ status = 'ok'; totalEvents = (@($appGroups | ForEach-Object { $_['count'] }) | Measure-Object -Sum).Sum; truncated = $false; groups = $appGroups }
     $doc['events']['logs']['System'] = [ordered]@{ status = 'ok'; totalEvents = (@($sysGroups | ForEach-Object { $_['count'] }) | Measure-Object -Sum).Sum; truncated = $false; groups = $sysGroups }
     $doc['performance']['topProcessesByCpu'] = @([ordered]@{ name = 'synthetic-build'; idProcess = 4100; percentProcessorTime = 189 }, [ordered]@{ name = 'System'; idProcess = 4; percentProcessorTime = 28 })
@@ -215,7 +217,9 @@ Assert-FmpTrue -Name 'hipotese nao afirma falha geral do Windows' -Condition ($k
 Assert-FmpTrue -Name 'titulo antigo amplo nao aparece no relatorio' -Condition ($t4 -notmatch 'Rein\S+cios inesperados ou falhas registradas')
 $qr = Invoke-SynPipeline -Doc (New-SynDoc -Restarts 2)
 $kr = @($qr.Dx['keyFindings'] | Where-Object { $_['id'] -eq 'crash_history' })[0]
-Assert-FmpTrue -Name 'com reinicios: titulo de reinicializacoes' -Condition ($kr['title'] -match '^Reinicializa\S+ inesperadas ou telas azuis registradas$') -Detail $kr['title']
+Assert-FmpTrue -Name 'com reinicios sem tela azul: titulo nao cita telas azuis' -Condition ($kr['title'] -match '^Reinicializa\S+ inesperadas registradas$') -Detail $kr['title']
+Assert-FmpTrue -Name 'com reinicios sem botao: hipotese neutra (sem "instabilidade do sistema")' -Condition ($kr['hypothesis'] -notmatch 'instabilidade do sistema' -and $kr['hypothesis'] -match 'n\S+o distinguem') -Detail $kr['hypothesis']
+Assert-FmpTrue -Name 'com reinicios: texto diz que nao houve tela azul' -Condition ((Get-Q $qr.Dx 'crash_history')['text'] -match 'Nenhuma tela azul foi registrada')
 Assert-FmpTrue -Name 'com reinicios: sem frase de ausencia de reinicios' -Condition ((Get-Q $qr.Dx 'crash_history')['text'] -notmatch 'Nenhuma reinicializa')
 $qs1 = Invoke-SynPipeline -Doc (New-SynDoc -AppCrashes 0 -DotNet 0 -Hangs 0 -Services 3)
 Assert-FmpTrue -Name 'falhas de servico recorrentes isoladas, plural correto' -Condition ((Get-Q $qs1.Dx 'crash_history')['text'] -match 'registrou 3 falhas de servi')
@@ -295,6 +299,41 @@ Assert-FmpEqual -Name 'numeros decimais intactos' -Expected '1.5 GB' -Actual (Ad
 # 4: the review steps name the labels that actually appear in the findings.
 Assert-FmpTrue -Name 'como revisar cita "O que verificar"' -Condition ($t4 -match "leia 'O que verificar'")
 Assert-FmpTrue -Name 'EN: how to review cites "What to check"' -Condition ((Get-Text $e2.Html) -match "read 'What to check'")
+
+# =====================================================================
+Start-FmpSuite '10. Defeitos da homologacao fisica da Completa (0.2.3)'
+# 1: a restart preceded by the power button is not presented as system instability or as a blue screen.
+$pb = Invoke-SynPipeline -Doc (New-SynDoc -Restarts 1 -PowerButton 1)
+$pbq = Get-Q $pb.Dx 'crash_history'
+$pbk = @($pb.Dx['keyFindings'] | Where-Object { $_['id'] -eq 'crash_history' })[0]
+Assert-FmpTrue -Name 'botao de energia: texto registra o botao pressionado' -Condition ($pbq['text'] -match 'Nessa reinicializa\S+, o Windows registrou o bot\S+o de energia pressionado') -Detail $pbq['text']
+Assert-FmpTrue -Name 'botao de energia: hipotese de desligamento forcado, sem instabilidade' -Condition ($pbk['hypothesis'] -match 'desligamento for\S+ado' -and $pbk['hypothesis'] -match 'n\S+o indicam instabilidade') -Detail $pbk['hypothesis']
+Assert-FmpTrue -Name 'botao de energia: titulo sem telas azuis' -Condition ($pbk['title'] -match '^Reinicializa\S+ inesperadas registradas$')
+$pb2 = Invoke-SynPipeline -Doc (New-SynDoc -Restarts 2 -PowerButton 1)
+Assert-FmpTrue -Name 'botao em 1 de 2 reinicios: hipotese neutra, nao de desligamento forcado' -Condition (@($pb2.Dx['keyFindings'] | Where-Object { $_['id'] -eq 'crash_history' })[0]['hypothesis'] -notmatch 'desligamento for' -and (Get-Q $pb2.Dx 'crash_history')['text'] -match 'Em 1 das 2 reinicializa')
+$bs = Invoke-SynPipeline -Doc (New-SynDoc -Restarts 1 -PowerButton 1 -BugChecks 1)
+$bsk = @($bs.Dx['keyFindings'] | Where-Object { $_['id'] -eq 'crash_history' })[0]
+Assert-FmpTrue -Name 'com tela azul: titulo cita telas azuis e hipotese de instabilidade' -Condition ($bsk['title'] -match 'telas azuis' -and $bsk['hypothesis'] -match 'instabilidade do sistema') -Detail ($bsk['title'] + ' | ' + $bsk['hypothesis'])
+# 3: history partly scored: the reading does not claim the history stays out of the base score.
+$pbt = Get-Text $pb.Html
+if (@($pb.Analysis['findings'] | Where-Object { $_['category'] -eq 'events' }).Count -gt 0) {
+    Assert-FmpTrue -Name 'historico com achado na nota-base: leitura coerente' -Condition ($pbt -match 'achado da nota-base trata do mesmo hist' -and $pbt -notmatch 'elas n\S+o entram na nota-base')
+}
+else { Assert-FmpTrue -Name 'historico sem achado de eventos: leitura de nao pontuado' -Condition ($pbt -match 'n\S+o acionaram nenhuma regra pontuada') }
+# 2: idle disks are not measured, but they no longer turn a normal measurement into "inconclusive".
+$idleDoc = New-SynDoc -Mode 'full'
+$idleItem = @($idleDoc['observation']['disks']['items'])[-1]
+foreach ($f in @('readLatencyMs', 'writeLatencyMs')) { $idleItem[$f] = [ordered]@{ count = 0; avg = $null; max = $null; p90 = $null } }
+$idleItem['activeIntervals'] = 0
+$idle = Invoke-SynPipeline -Doc $idleDoc
+$iq = Get-Q $idle.Dx 'storage_slow'
+Assert-FmpEqual -Name 'disco medido normal + disco ocioso: resposta "nao"' -Expected 'no' -Actual $iq['answer']
+Assert-FmpTrue -Name 'texto informa o disco ocioso nao medido' -Condition ($iq['text'] -match '1 disco ficou sem atividade na janela e n\S+o p\S+de ser medido') -Detail $iq['text']
+$onlyIdle = New-SynDoc -Mode 'full'
+foreach ($it2 in @($onlyIdle['observation']['disks']['items'])) { foreach ($f in @('readLatencyMs', 'writeLatencyMs')) { $it2[$f] = [ordered]@{ count = 0; avg = $null; max = $null; p90 = $null } }; $it2['activeIntervals'] = 0 }
+Assert-FmpEqual -Name 'todos os discos ociosos: continua inconclusivo' -Expected 'unknown' -Actual (Get-Q (Invoke-SynPipeline -Doc $onlyIdle).Dx 'storage_slow')['answer']
+# 4: methodology lists print in two columns so its tail does not spill alone onto a last page.
+Assert-FmpTrue -Name 'CSS impressao: metodologia em duas colunas' -Condition ($css -match '#methodology ul\.limits\s*\{\s*columns:\s*2')
 
 # =====================================================================
 if ($RenderDir -ne '') {

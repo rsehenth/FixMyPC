@@ -1194,10 +1194,10 @@
   "diag.crash.lastRestart": "Latest unexpected restart: {at}.",
   "diag.crash.dotnetPaired": "{n} of the {timed} timed application {timed?crash|crashes} {n?has|have} a .NET Runtime (1026) record at the same moment: likely the same incident logged by two sources, not extra failures.",
   "diag.crash.nearService": "{n} application {n?crash|crashes} occurred within 60 s of a service failure; closeness in time does not show a cause.",
-  "diag.q.crash_history.title.restarts": "Unexpected restarts or blue screens recorded",
+  "diag.q.crash_history.title.restarts": "Unexpected restarts recorded",
   "diag.q.crash_history.title.hardware": "Hardware errors recorded by Windows",
   "diag.q.crash_history.title.apps": "Application and service failures recorded",
-  "diag.f.crash_history.hypothesis.restarts": "There are signs of system instability. The records alone do not identify the responsible part or software.",
+  "diag.f.crash_history.hypothesis.restarts": "Windows restarted without a clean shutdown. The records alone do not tell a power loss, the power button, a freeze or a hardware fault apart.",
   "diag.f.crash_history.hypothesis.hardware": "Windows recorded hardware errors (WHEA). Many are corrected automatically, and the records alone do not identify a faulty component.",
   "diag.f.crash_history.hypothesis.apps": "The failures are limited to applications and services and may involve the program itself, an add-on or a dependency (such as .NET). With no unexpected restart or blue screen, these records do not indicate a Windows-wide failure.",
   "diag.lim.latency_small_sample": "Few intervals with disk activity were measured; confidence in this reading is low.",
@@ -1226,5 +1226,12 @@
   "report.glance.smartOk": "no critical alert in the indicators read",
   "report.glance.smartAttention": "attention indicators present",
   "limit.smart_prediction_provider_unavailable.allNative": "Native SMART provided metrics for {0?the only identified disk|all {0} identified disks}. WMI/CIM failure prediction was unavailable or incomplete; see disk cards for Windows counter and CIM association states. Attribute coverage may be partial, and these indicators cannot guarantee absence of failure.",
-  "report.storage.cardContinued": "{0} · device readings and sources"
+  "report.storage.cardContinued": "{0} · device readings and sources",
+  "diag.q.crash_history.title.bluescreens": "Unexpected restarts or blue screens recorded",
+  "diag.crash.noBugchecks": "No blue screen was recorded in the period.",
+  "diag.crash.powerButton": "{restarts?For that restart|For {n} of the {restarts} restarts}, Windows recorded the power button being pressed.",
+  "diag.f.crash_history.hypothesis.bluescreens": "There are signs of system instability. The records alone do not identify the responsible part or software.",
+  "diag.f.crash_history.hypothesis.powerButton": "Windows recorded the power button being pressed before each unexpected restart: it may have been a forced power-off by someone. With no blue screen, these records alone do not indicate system instability.",
+  "diag.q.storage_slow.noIdle": "Response times stayed low on the disks with activity (read {readAvgMs} ms and write {writeAvgMs} ms on disk {disk}); {idleDisks} {idleDisks?disk was|disks were} idle during the window and could not be measured.",
+  "report.score.reading.historyPartlyScored": "The investigation found historical occurrences that deserve review; {0} base-score {0?finding covers|findings cover} the same event history, with the penalty shown on each."
 }

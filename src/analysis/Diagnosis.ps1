@@ -266,7 +266,7 @@ function Get-FmpDiagStorageQuestions {
     }
     $busy = 'unknown'; $busyVals = $null; $slow = 'unknown'; $slowVals = $null
     $slowConf = 'low'
-    $queueIncomplete = $false; $latencyIncomplete = $false
+    $queueIncomplete = $false; $latencyIncomplete = $false; $idleDisks = 0
     $rank = @{ unknown = 0; no = 1; partial = 2; yes = 3 }
     foreach ($it in $items) {
         $qAvg = Get-FmpDiagNumber $it 'avgQueue.avg'
@@ -307,7 +307,10 @@ function Get-FmpDiagStorageQuestions {
         # A partial signal also needs two intervals with completed operations: one slow interval is not a pattern.
         elseif (($readCount -ge 2 -or $writeCount -ge 2) -and ($worstAvg -ge $latWarn -or $worstP90 -ge $latHigh)) { $s = 'partial' }
         elseif ($activeCount -ge 2 -and ($readCount -ge 2 -or $writeCount -ge 2)) { $s = 'no' }
-        if ($s -eq 'unknown') { $latencyIncomplete = $true }
+        # A disk with no completed operation in the window is idle: nothing to measure, not an incomplete measurement.
+        $idleDisk = ($s -eq 'unknown' -and -not ($activeCount -gt 0) -and -not ($readCount -gt 0) -and -not ($writeCount -gt 0))
+        if ($idleDisk) { $idleDisks++ }
+        elseif ($s -eq 'unknown') { $latencyIncomplete = $true }
         if ($null -eq $slowVals -or $rank[$s] -gt $rank[$slow]) {
             $slow = $s
             $p90 = $null
@@ -325,6 +328,7 @@ function Get-FmpDiagStorageQuestions {
     }
     if ($queueIncomplete -and $busy -eq 'no') { $busy = 'unknown' }
     if ($latencyIncomplete -and $slow -eq 'no') { $slow = 'unknown' }
+    if ($slow -eq 'no' -and $idleDisks -gt 0) { $slowVals['idleDisks'] = $idleDisks }
     Write-Output (New-FmpDiagQuestion -Id 'storage_busy' -Area 'storage' -Answer $busy -Confidence 'medium' -Source 'observation.disk' -Window 'observation' -Values $busyVals -Limitations @('diag.lim.busy_not_fault', 'diag.lim.window_only') -Alternatives @('diag.alt.legit_io', 'diag.alt.background_tasks'))
     Write-Output (New-FmpDiagQuestion -Id 'storage_slow' -Area 'storage' -Answer $slow -Confidence $slowConf -Source 'observation.disk' -Window 'observation' -Values $slowVals -Limitations $slowLimits -Alternatives @('diag.alt.heavy_io', 'diag.alt.virtual_disk'))
 }
@@ -1063,9 +1067,17 @@ function Get-FmpDiagText {
 function Get-FmpDiagCrashKind {
     # What the stability records actually contain: system restarts/blue screens, hardware errors only, or application/service failures only.
     param([object]$Values)
-    if ((Get-FmpDiagNumber $Values 'restarts') -gt 0 -or (Get-FmpDiagNumber $Values 'bugchecks') -gt 0) { return 'restarts' }
+    if ((Get-FmpDiagNumber $Values 'bugchecks') -gt 0) { return 'bluescreens' }
+    if ((Get-FmpDiagNumber $Values 'restarts') -gt 0) { return 'restarts' }
     if ((Get-FmpDiagNumber $Values 'whea') -gt 0) { return 'hardware' }
     return 'apps'
+}
+
+function Test-FmpDiagPowerButtonOnly {
+    # Every unexpected restart came with the power-button flag and none with a blue screen: likely a forced power-off.
+    param([object]$Values)
+    $restarts = Get-FmpDiagNumber $Values 'restarts'
+    return ($restarts -gt 0 -and (Get-FmpDiagNumber $Values 'bugchecks') -eq 0 -and (Get-FmpDiagNumber $Values 'withPowerButton') -ge $restarts)
 }
 
 function Get-FmpDiagCrashText {
@@ -1081,7 +1093,11 @@ function Get-FmpDiagCrashText {
     if ($parts.Count -eq 1) { $list = $parts[0] }
     elseif ($parts.Count -gt 1) { $list = (($parts | Select-Object -First ($parts.Count - 1)) -join ', ') + (Get-FmpDiagText $Locales 'diag.crash.and' $null $Language) + $parts[$parts.Count - 1] }
     $text = Get-FmpDiagText $Locales 'diag.crash.recorded' ([ordered]@{ windowDays = $Values['windowDays']; list = $list }) $Language
-    if ((Get-FmpDiagCrashKind $Values) -ne 'restarts') { $text += ' ' + (Get-FmpDiagText $Locales 'diag.crash.noRestarts' $null $Language) }
+    $crashKind = Get-FmpDiagCrashKind $Values
+    if ($crashKind -in @('apps', 'hardware')) { $text += ' ' + (Get-FmpDiagText $Locales 'diag.crash.noRestarts' $null $Language) }
+    elseif ($crashKind -eq 'restarts') { $text += ' ' + (Get-FmpDiagText $Locales 'diag.crash.noBugchecks' $null $Language) }
+    $pressed = Get-FmpDiagNumber $Values 'withPowerButton'
+    if ($pressed -gt 0) { $text += ' ' + (Get-FmpDiagText $Locales 'diag.crash.powerButton' ([ordered]@{ n = [int]$pressed; restarts = [int](Get-FmpDiagNumber $Values 'restarts') }) $Language) }
     # Details are separate items: each stays well under the sanitizer's per-string cap, so none is cut off.
     $details = New-Object System.Collections.Generic.List[string]
     $lasts = New-Object System.Collections.Generic.List[string]
@@ -1114,6 +1130,9 @@ function Add-FmpDiagQuestionText {
         $crash = Get-FmpDiagCrashText -Values $Question['values'] -Locales $Locales -Language $Language
         $Question['text'] = $crash.text
         $crashDetails = @($crash.details)
+    }
+    elseif ($Question['id'] -eq 'storage_slow' -and $ans -eq 'no' -and (ConvertTo-FmpNullableInt (Get-FmpValue $Question['values'] 'idleDisks')) -gt 0) {
+        $Question['text'] = Get-FmpDiagText $Locales 'diag.q.storage_slow.noIdle' $Question['values'] $Language
     }
     elseif ($Question['id'] -eq 'storage_health' -and $ans -eq 'no' -and (ConvertTo-FmpNullableInt (Get-FmpValue $Question['values'] 'native')) -gt 0) {
         $Question['text'] = Get-FmpDiagText $Locales 'diag.q.storage_health.noNative' $Question['values'] $Language
@@ -1166,7 +1185,9 @@ function Add-FmpDiagFindingText {
         # The title and hypothesis follow what was recorded: application failures are not a Windows-wide failure.
         $crashKind = Get-FmpDiagCrashKind $vals
         $Finding['title'] = Get-FmpDiagText $Locales ('diag.q.crash_history.title.' + $crashKind) $null $Language
-        $Finding['hypothesis'] = Get-FmpDiagText $Locales ('diag.f.crash_history.hypothesis.' + $crashKind) $vals $Language
+        $hypKind = $crashKind
+        if (Test-FmpDiagPowerButtonOnly $vals) { $hypKind = 'powerButton' }
+        $Finding['hypothesis'] = Get-FmpDiagText $Locales ('diag.f.crash_history.hypothesis.' + $hypKind) $vals $Language
     }
     $Finding['supporting'] = @(Get-FmpValue $Question 'supporting' | Where-Object { $null -ne $_ })
     $Finding['source'] = Get-FmpValue $Question 'source'
