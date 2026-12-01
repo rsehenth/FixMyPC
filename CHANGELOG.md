@@ -1,10 +1,37 @@
 # Changelog
 
-## Unreleased - quality upgrade (proposed for 0.2.3-preview)
+## 0.2.3-preview - candidate (unreleased)
 
-Fixes proven by the 0.2.2-preview Quick and Full physical audits. No collector,
+Quality release driven by the 0.2.2-preview physical audits. No collector,
 query, native SMART reader, score weight or penalty changed; no new data is
-collected. The JSON stays compatible: fields were only added.
+collected. The JSON stays compatible: fields were only added. The candidate was
+checked on the owner's hardware with one supervised Quick and one supervised Full
+run, each authorized in the chat; findings from those runs are fixed below.
+
+### Summary
+- **Diagnostic precision and clarity:** the score reading is derived from the run
+  (scored checks left out, findings outside the base score, history that did or did
+  not reach a scored rule); base-score findings, investigation findings, inconclusive
+  questions and checks skipped by the mode are counted separately; key findings answer
+  what we found, what it may mean, what to check and why we cannot conclude yet.
+- **SMART and complementary sources:** native SMART coverage is one shared count with
+  distinct wording for all, some or no disks; Windows Storage counters, the CIM
+  association and the WMI/ATA predictor are named as complementary sources and no
+  longer make a successful native read look like a failure.
+- **Temporal correlation of events:** stability findings list only recorded signals,
+  report the latest occurrence per kind, pair .NET Runtime 1026 with Application Error
+  1000 as one incident and note app crashes near service failures, without causality.
+- **Restarts and latency:** restarts and blue screens are separate kinds; a restart
+  preceded by the power button is presented as a possible forced power-off; latency
+  signals need enough samples, short samples keep low confidence and HDD context, and
+  idle disks are reported as not measurable.
+- **HTML/PDF and languages:** first-page overview; print-ready disk cards and tables
+  (no mid-word splits, no half-empty pages from card breaks); two-column question table;
+  correct singular/plural in PT-BR and English through a shared plural selector.
+- **Supervised execution from the chat:** the skill and adapters describe the
+  authorized local chat flow (capability check without hardware queries, `-Plan`,
+  explicit consent, the exact approved command once, sanitized JSON only), verified in
+  both physical runs.
 
 ### Fixed
 - The summary said "reliability reading partial or unavailable on 4 disks" when all

@@ -10,7 +10,7 @@ schema = json.loads((root / 'schemas/diagnostic.schema.json').read_text(encoding
 validator = Draft7Validator(schema)
 document = {
     'schemaVersion': '1.0.0',
-    'run': {'id': 'synthetic', 'toolVersion': '0.2.2-preview', 'mode': 'simple',
+    'run': {'id': 'synthetic', 'toolVersion': '0.2.3-preview', 'mode': 'simple',
             'language': 'en', 'synthetic': True, 'startedAt': '2026-01-01T00:00:00Z',
             'finishedAt': '2026-01-01T00:00:01Z'},
     'storage': {'physicalDisks': [{'diskRef': 'device-0', 'diskType': 'nvme',

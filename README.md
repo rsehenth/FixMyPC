@@ -56,7 +56,7 @@ audit or a substitute for professional diagnosis.
 | Item | State |
 |---|---|
 | Source code | Published in this repository under the MIT License |
-| Development | **FIX MY PC 2.0 complete** (Phases A, B and C), approved for **supervised personal use, with caveats** (tool version 0.2.2-preview) |
+| Development | **FIX MY PC 2.0 complete** (Phases A, B and C), approved for **supervised personal use, with caveats** (tool version 0.2.3-preview) |
 | Simple mode | Validated in one supervised run on Windows 11 Enterprise with Windows PowerShell 5.1 |
 | Full mode (2.0) | Real `standard` and `deep` audits completed in a supervised Windows 11 VM with standard user permissions. Verdict **approved with caveats**. Physical-hardware validation is pending |
 | Windows 10, PowerShell 7 | Not validated and not supported |
@@ -283,18 +283,18 @@ report says "not verified" and the tool does not elevate.
 
 ### Install the skill from source
 
-After `v0.2.2-preview` is published, in PowerShell choose one destination:
+After `v0.2.3-preview` is published, in PowerShell choose one destination:
 
 ```powershell
 # Codex (user scope)
-git clone --branch v0.2.2-preview https://github.com/rsehenth/FixMyPC.git "$HOME/.agents/skills/fixmypc"
+git clone --branch v0.2.3-preview https://github.com/rsehenth/FixMyPC.git "$HOME/.agents/skills/fixmypc"
 # Claude Code (user scope; alternatively use <project>/.claude/skills/fixmypc)
-git clone --branch v0.2.2-preview https://github.com/rsehenth/FixMyPC.git "$HOME/.claude/skills/fixmypc"
+git clone --branch v0.2.3-preview https://github.com/rsehenth/FixMyPC.git "$HOME/.claude/skills/fixmypc"
 ```
 
 Create the parent directory if needed. Each destination must not already exist. Restart the agent if needed, then use `$fixmypc audit` in Codex or `/fixmypc audit` in Claude Code. Starting the skill is not authorization for an audit.
 
-To update, first check `git status` in the installed skill directory. Preserve or back up any local changes; do not overwrite them. For a clean Git clone, fetch the desired release tag and check it out explicitly: `git fetch origin tag v0.2.2-preview` then `git checkout --detach v0.2.2-preview`. For a non-Git installation, install into a new directory and compare or back up your changes before replacing anything.
+To update, first check `git status` in the installed skill directory. Preserve or back up any local changes; do not overwrite them. For a clean Git clone, fetch the desired release tag and check it out explicitly: `git fetch origin tag v0.2.3-preview` then `git checkout --detach v0.2.3-preview`. For a non-Git installation, install into a new directory and compare or back up your changes before replacing anything.
 
 [`SKILL.md`](SKILL.md) turns this repository into an
 [Agent Skills](https://agentskills.io) skill (Claude Code and Codex-compatible

@@ -4,8 +4,8 @@ description: Run a read-only Windows PC investigation (Quick or Full audit) that
 argument-hint: "[audit]"
 license: MIT
 metadata:
-  version: "0.2.2-preview"
-  diagnosis: "0.2.2-preview (source distribution under MIT; preview with compatibility and validation limitations)"
+  version: "0.2.3-preview"
+  diagnosis: "0.2.3-preview (source distribution under MIT; preview with compatibility and validation limitations)"
 ---
 
 # FIX MY PC: PC Diagnostic & Audit Skill
