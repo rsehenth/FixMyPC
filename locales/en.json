@@ -278,7 +278,7 @@
 
   "report.review.title": "How to review this report",
   "report.review.steps": [
-    "Start with 'Main findings' and read each item's 'Recommended human verification'.",
+    "Start with 'Main findings': for investigation findings read 'What to check'; for rule findings, the 'Recommended human verification'.",
     "If you want to discuss the findings with a trusted technician or an AI, that is optional and your decision: review the sanitized JSON first, because it can contain sensitive metadata. FIX MY PC sends nothing.",
     "Compare cited events with Windows Event Viewer and with what you notice in real usage.",
     "Nothing here authorizes automatic actions: any fix is your decision and execution."
@@ -1224,5 +1224,7 @@
   "report.resources.memory.commitNote": "Committed memory includes the page file and is not the physical RAM in use.",
   "report.glance.smartRead": "{0} of {1} {1?disk|disks} with native SMART",
   "report.glance.smartOk": "no critical alert in the indicators read",
-  "report.glance.smartAttention": "attention indicators present"
+  "report.glance.smartAttention": "attention indicators present",
+  "limit.smart_prediction_provider_unavailable.allNative": "Native SMART provided metrics for {0?the only identified disk|all {0} identified disks}. WMI/CIM failure prediction was unavailable or incomplete; see disk cards for Windows counter and CIM association states. Attribute coverage may be partial, and these indicators cannot guarantee absence of failure.",
+  "report.storage.cardContinued": "{0} · device readings and sources"
 }

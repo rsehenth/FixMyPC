@@ -32,6 +32,12 @@ collected. The JSON stays compatible: fields were only added.
   label/value pairs per row); the six-column question table became two columns;
   short atoms (states such as "Running", ids, dates, sizes) no longer split.
 - Phone width: stacked question rows keep the label above the content.
+- Found by the authorized physical Quick run of this candidate: the storage
+  limitation no longer mentions "disks without native metrics" when every disk
+  was read; disk cards print as two whole blocks (the second repeats the disk
+  name), so a card no longer leaves half a page empty; long table values wrap at
+  `\`, `.`, `_` and camelCase boundaries (invisible `<wbr>`) instead of mid-word;
+  the "how to review" steps name the labels the findings actually show.
 
 ### Changed
 - First page: an overview with score, coverage, confidence, findings (base score

@@ -244,6 +244,8 @@ table.data td { border-bottom: 1px solid var(--line-soft); padding: 8px 12px; ve
 .disk-card > p { margin: 4px 0 10px; }
 .disk-card .kv { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); column-gap: 12px; }
 .disk-card .kv > p { grid-column: 1 / -1; margin: 4px 0 0; }
+.disk-part + .disk-part { margin-top: 6px; }
+.disk-cont { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .disk-sources { padding-left: 1.2em; }
 .disk-sources li { margin-block: 3px; }
 .evidence-period { display: inline-block; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: .82em; }
@@ -433,7 +435,10 @@ td.nw { white-space: nowrap; overflow-wrap: normal; }
   /* Disk cards: full width, label/value pairs in two columns, so a card takes a fraction of a page instead of a
      whole narrow column; each card stays whole (it is far shorter than a page). */
   .disk-grid { display: block; }
-  .disk-card { padding: 8px 12px 10px; margin-bottom: 8px; }
+  .disk-card { padding: 8px 12px 10px; margin-bottom: 8px; break-inside: auto; page-break-inside: auto; }
+  /* A disk card may break only between its two blocks, so it never leaves half a page empty and no block is cut. */
+  .disk-part { break-inside: avoid; page-break-inside: avoid; }
+  .disk-part .disk-cont { display: block; border-top: 1px dashed var(--line); padding-top: 4px; }
   .disk-card .kv { grid-template-columns: 34mm minmax(0, 1fr) 34mm minmax(0, 1fr); gap: 2px 10px; font-size: 9pt; }
   .disk-card .kv dt { font-size: 8.5pt; }
   .disk-card .kv > p, .disk-card > p.small, .disk-card .callout { grid-column: 1 / -1; margin: 3px 0; font-size: 8.5pt; }

@@ -374,7 +374,8 @@ Assert-FmpTrue -Name 'HTML: encoding em celula de texto' -Condition ((ConvertTo-
 Assert-FmpTrue -Name 'degenerate HTML: sem <script> executavel' -Condition (($degHtml -replace $printTag, '') -notmatch '(?i)<script[^>]*>')
 Assert-FmpTrue -Name 'degenerate HTML: sem javascript: em href' -Condition ($degHtml -notmatch 'href="javascript')
 Assert-FmpTrue -Name 'degenerate HTML: onerror injetado e escapado' -Condition ($degHtml -notmatch '<img src=x onerror')
-Assert-FmpTrue -Name 'degenerate HTML: unicode preservado' -Condition ($degHtml -match 'S&#227;oPauloTool|SãoPauloTool')
+# 0.2.3: table cells carry invisible <wbr> wrap hints; the visible text is compared without them.
+Assert-FmpTrue -Name 'degenerate HTML: unicode preservado' -Condition (($degHtml -replace '<wbr>', '') -match 'S&#227;oPauloTool|SãoPauloTool')
 Assert-FmpTrue -Name 'degenerate HTML: tokens e texto de evento ausentes' -Condition ($degHtml -notmatch 'Secret#1')
 Assert-FmpTrue -Name 'HTML indisponivel omite denominador da nota' -Condition ($degHtml -notmatch '<div class="of">')
 Assert-FmpEqual -Name 'degenerate render: nenhuma chave faltando' -Expected 0 -Actual @($degMissing).Count
@@ -982,7 +983,7 @@ foreach ($n8Needle in @('S-1-5-21-1004336348', '1177238915', '682003330', 'CDPUs
 }
 Assert-FmpTrue -Name 'FMP-08: dados diagnosticos legitimos preservados (servico, SID bem-conhecido, sufixo curto)' -Condition ($n8Json.Contains('wuauserv') -and $n8Json.Contains('S-1-5-18') -and $n8Json.Contains('Svc_12') -and $n8Json.Contains('OneDrive Reporting Task') -and $n8Json.Contains('CDPUserSvc_'))
 Assert-FmpTrue -Name 'FMP-08: marcadores de substituicao no lugar dos identificadores' -Condition (($n8Json -match '(<|\\u003c)SID(>|\\u003e)') -and ($n8Json -match '_(<|\\u003c)LUID(>|\\u003e)') -and ($n8Json -match '(<|\\u003c)Identifier(>|\\u003e)'))
-Assert-FmpTrue -Name 'FMP-08: HTML mostra o nome do servico sem o sufixo por usuario' -Condition ($n8Html.Contains('CDPUserSvc_&lt;LUID&gt;'))
+Assert-FmpTrue -Name 'FMP-08: HTML mostra o nome do servico sem o sufixo por usuario' -Condition (($n8Html -replace '<wbr>', '').Contains('CDPUserSvc_&lt;LUID&gt;'))
 # Unexpected-field coverage does not depend on field-name lists: the same text in a brand-new field is scrubbed too.
 $n8San2 = ConvertTo-FmpSanitizedDiagnostic -Diagnostic @{ brandNewSection = @{ anyField = ('x ' + $n8Sid + ' y'); other = 'svc CaptureService_9f2e1a on DESKTOP-AUDIT01' } } -PrivateIdentifiers @('DESKTOP-AUDIT01')
 $n8Json2 = ConvertTo-FmpJsonText -Data $n8San2

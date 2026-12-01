@@ -278,7 +278,7 @@
 
   "report.review.title": "Como revisar este relatório",
   "report.review.steps": [
-    "Comece pelos 'Principais achados' e leia a 'Verificação humana recomendada' de cada item.",
+    "Comece pelos 'Principais achados': nos achados da investigação, leia 'O que verificar'; nos achados das regras, a 'Verificação humana recomendada'.",
     "Se quiser discutir os achados com um técnico de confiança ou com uma IA, isso é opcional e decidido por você: revise o JSON sanitizado antes, porque ele pode conter metadados sensíveis. O FIX MY PC não envia nada.",
     "Compare os eventos citados com o Visualizador de Eventos do Windows e com o que você percebe no uso real.",
     "Nenhum item aqui autoriza ações automáticas: qualquer correção deve ser decidida e executada por você."
@@ -1224,5 +1224,7 @@
   "report.resources.memory.commitNote": "A memória comprometida inclui o arquivo de paginação e não equivale à RAM física em uso.",
   "report.glance.smartRead": "{0} de {1} {1?disco|discos} com SMART nativo",
   "report.glance.smartOk": "sem alerta crítico nos indicadores lidos",
-  "report.glance.smartAttention": "há indicadores de atenção"
+  "report.glance.smartAttention": "há indicadores de atenção",
+  "limit.smart_prediction_provider_unavailable.allNative": "SMART nativo forneceu métricas em {0?o único disco identificado|todos os {0} discos identificados}. A previsão de falha WMI/CIM ficou indisponível ou incompleta; consulte os cartões para os estados dos contadores Windows e da associação CIM. A cobertura de atributos pode ser parcial e os indicadores não garantem ausência de falhas.",
+  "report.storage.cardContinued": "{0} · leituras do dispositivo e fontes"
 }

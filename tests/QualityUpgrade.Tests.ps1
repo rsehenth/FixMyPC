@@ -114,6 +114,10 @@ function New-SynDoc {
     $doc['events']['logs']['System'] = [ordered]@{ status = 'ok'; totalEvents = (@($sysGroups | ForEach-Object { $_['count'] }) | Measure-Object -Sum).Sum; truncated = $false; groups = $sysGroups }
     $doc['performance']['topProcessesByCpu'] = @([ordered]@{ name = 'synthetic-build'; idProcess = 4100; percentProcessorTime = 189 }, [ordered]@{ name = 'System'; idProcess = 4; percentProcessorTime = 28 })
     $doc['system']['cpu']['logicalProcessors'] = 20
+    # The storage module limitation the collector records when the WMI/CIM predictor stays unavailable.
+    foreach ($m in @($doc['modules'])) {
+        if ($m['id'] -eq 'storage') { $m['limits'] = @([ordered]@{ key = 'smart_prediction_provider_unavailable'; detail = 'Native SMART coverage.'; values = @($NativeCount, 4) }) }
+    }
     if ($Mode -eq 'simple') {
         $null = $doc.Remove('observation')
         $doc['modules'] = @(@($doc['modules']) | Where-Object { $_['id'] -ne 'observation' })
@@ -271,6 +275,26 @@ Assert-FmpTrue -Name 'CSS impressao: cartao em pares rotulo/valor' -Condition ($
 Assert-FmpTrue -Name 'HTML sem script extra alem do de impressao' -Condition (([regex]::Matches($q4.Html, '<script')).Count -eq 1)
 Assert-FmpTrue -Name 'HTML sem placeholders nao resolvidos' -Condition ($q4.Html -notmatch '\{[a-zA-Z0-9]+(\?[^}]*)?\}' -and $e2.Html -notmatch '\{[a-zA-Z0-9]+(\?[^}]*)?\}')
 Assert-FmpTrue -Name 'consistencia HTML x JSON: texto da pergunta igual' -Condition ($q4.Html.Contains((Get-FmpEsc $ch['text']).Substring(0, 40)))
+
+# =====================================================================
+Start-FmpSuite '9. Defeitos da homologacao fisica da Rapida (0.2.3)'
+# 1: with every disk read natively, the storage limitation must not mention disks without native metrics.
+Assert-FmpTrue -Name 'limitacao 4/4 sem "discos sem metricas"' -Condition ($t4 -match 'todos os 4 discos identificados' -and $t4 -notmatch 'Discos sem m\S+tricas nativas')
+Assert-FmpTrue -Name 'limitacao 2/4 mantem "discos sem metricas"' -Condition ($t2 -match '2 de 4 discos identificados' -and $t2 -match 'Discos sem m\S+tricas nativas')
+Assert-FmpTrue -Name 'EN limitacao 2/4 com texto original' -Condition ((Get-Text $e2.Html) -match 'Disks without native metrics remain unverified')
+# 2: disk cards break only between two whole blocks; the second block names the disk in print.
+$cardHtml = [regex]::Match($q4.Html, '<article class="kv-card disk-card">.*?</article>').Value
+Assert-FmpEqual -Name 'cartao com dois blocos de impressao' -Expected 2 -Actual ([regex]::Matches($cardHtml, '<div class="disk-part">')).Count
+Assert-FmpTrue -Name 'segundo bloco repete o nome do disco' -Condition ($cardHtml -match '<p class="print-only disk-cont">Synthetic NVME Disk 0 ')
+Assert-FmpTrue -Name 'CSS impressao: cartao pode quebrar so entre blocos' -Condition ($css -match '\.disk-card\s*\{[^}]*break-inside:\s*auto' -and $css -match '\.disk-part\s*\{\s*break-inside:\s*avoid')
+# 3: preferred wrap points instead of mid-word splits.
+Assert-FmpEqual -Name 'conta de servico quebra apos a barra' -Expected 'NT AUTHORITY\<wbr>Network<wbr>Service' -Actual (Add-FmpSoftBreaks -Html 'NT AUTHORITY\NetworkService')
+Assert-FmpEqual -Name 'id de servico quebra em fronteiras camelCase' -Expected 'Foxit<wbr>Phantom<wbr>PDFUpdate<wbr>Service' -Actual (Add-FmpSoftBreaks -Html 'FoxitPhantomPDFUpdateService')
+Assert-FmpEqual -Name 'entidades HTML nunca sao divididas' -Expected '&lt;Redacted&gt;' -Actual (Add-FmpSoftBreaks -Html '&lt;Redacted&gt;')
+Assert-FmpEqual -Name 'numeros decimais intactos' -Expected '1.5 GB' -Actual (Add-FmpSoftBreaks -Html '1.5 GB')
+# 4: the review steps name the labels that actually appear in the findings.
+Assert-FmpTrue -Name 'como revisar cita "O que verificar"' -Condition ($t4 -match "leia 'O que verificar'")
+Assert-FmpTrue -Name 'EN: how to review cites "What to check"' -Condition ((Get-Text $e2.Html) -match "read 'What to check'")
 
 # =====================================================================
 if ($RenderDir -ne '') {

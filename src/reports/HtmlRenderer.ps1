@@ -210,6 +210,16 @@ function Get-FmpCellClass {
     return ''
 }
 
+function Add-FmpSoftBreaks {
+    # Preferred wrap points in escaped text (account names, service ids, dotted names): after "\" "." "_" before a
+    # letter, and at camelCase boundaries. The browser uses them before any arbitrary break, so
+    # "NT AUTHORITY\NetworkService" wraps after the backslash instead of "NetworkServic|e". Entities are never split.
+    param([string]$Html)
+    if ([string]::IsNullOrEmpty($Html)) { return $Html }
+    $out = [regex]::Replace($Html, '(?<=[\\._])(?=[A-Za-z])', '<wbr>')
+    return [regex]::Replace($out, '(?<=[a-z])(?=[A-Z])', '<wbr>')
+}
+
 function ConvertTo-FmpTable {
     # Data table. Every cell carries its column label (data-label) so the
     # print/phone layouts can stack rows without losing the header.
@@ -235,7 +245,9 @@ function ConvertTo-FmpTable {
         foreach ($c in $Columns) {
             $v = Get-FmpValue -Data $r -Path $c.k
             $cell = ConvertTo-FmpCellText -Value $v -Key $c.k
-            [void]$sb.Append('<td' + (Get-FmpCellClass -Html $cell) + ' data-label="' + (ConvertTo-FmpHtmlAttr (Get-FmpText $c.h)) + '">' + $cell + '</td>')
+            $cellClass = Get-FmpCellClass -Html $cell
+            if ($cellClass -eq '') { $cell = Add-FmpSoftBreaks -Html $cell }
+            [void]$sb.Append('<td' + $cellClass + ' data-label="' + (ConvertTo-FmpHtmlAttr (Get-FmpText $c.h)) + '">' + $cell + '</td>')
         }
         [void]$sb.Append('</tr>')
     }
@@ -964,7 +976,8 @@ function Get-FmpDiskReliabilityHtml {
     $refText = Get-FmpText 'report.storage.rowRef' -Vals @((Get-FmpValue $Disk 'index'))
     if ($diskRef -match '^device-([0-9]+)$') { $refText = Get-FmpText 'report.storage.deviceRef' -Vals @($Matches[1]) }
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.Append('<article class="kv-card disk-card"><h4>' + (Get-FmpEsc $model) + '</h4><p class="small muted">' + (Get-FmpEsc $refText) + '</p>')
+    # Two print blocks: a card may break between them (never inside one), and the second repeats the disk name in print.
+    [void]$sb.Append('<article class="kv-card disk-card"><div class="disk-part"><h4>' + (Get-FmpEsc $model) + '</h4><p class="small muted">' + (Get-FmpEsc $refText) + '</p>')
     [void]$sb.Append('<dl class="kv">')
     [void]$sb.Append((Get-FmpKvRow (Get-FmpText 'table.type') (Get-FmpText ('report.storage.type.' + [string](Get-FmpValue $Disk 'diskType' -Default 'unknown')))))
     [void]$sb.Append((Get-FmpKvRow (Get-FmpText 'table.bus') (Get-FmpValue $Disk 'busType')))
@@ -992,6 +1005,7 @@ function Get-FmpDiskReliabilityHtml {
     # Native consultative reads: shown per key only when the device actually
     # returned it (absent values never render as zero).
     $sn = Get-FmpValue $Disk 'smartNative'
+    [void]$sb.Append('</dl></div><div class="disk-part"><p class="print-only disk-cont">' + (Get-FmpEsc (Get-FmpText 'report.storage.cardContinued' -Vals @($model))) + '</p><dl class="kv">')
     if ($null -ne $sn) {
         $snState = [string](Get-FmpValue $sn 'state')
         $snIdentity = [string](Get-FmpValue $sn 'identity')
@@ -1080,7 +1094,7 @@ function Get-FmpDiskReliabilityHtml {
     $note = if ($predictState -eq 'yes') { 'predicted' } elseif ($snAttention -eq 'critical') { 'nativeCritical' } elseif ($snAttention -eq 'warning') { 'nativeAttention' } elseif ($coverage -ne 'available' -and (Test-FmpNativeSmartRead $Disk)) { 'nativeNoAlert' } else { $coverage }
     if ($note -in @('predicted', 'nativeCritical', 'nativeAttention')) { $kind = 'warn' }
     [void]$sb.Append((Get-FmpCalloutHtml -Kind $kind -Text (Get-FmpText ('report.storage.conclusion.' + $note))))
-    [void]$sb.Append('</article>')
+    [void]$sb.Append('</div></article>')
     return $sb.ToString()
 }
 
@@ -1461,6 +1475,9 @@ function Get-FmpLimitationsSectionHtml {
                 $lk = [string](Get-FmpValue -Data $l -Path 'localeKey')
                 # [string](no output) is $null in PS 5.1, not '': test with IsNullOrEmpty.
                 if ([string]::IsNullOrEmpty($lk)) { $lk = [string](Get-FmpValue -Data $l -Path 'key') }
+                # Every inventoried disk was read natively: do not mention disks without native metrics when there are none.
+                $lv = @(Get-FmpValue -Data $l -Path 'values')
+                if ($lk -eq 'smart_prediction_provider_unavailable' -and $lv.Count -ge 2 -and $null -ne $lv[0] -and [string]$lv[0] -eq [string]$lv[1]) { $lk += '.allNative' }
                 $txt = Get-FmpLocalizedLimitation -Key ('limit.' + $lk) -Canonical (Get-FmpValue -Data $l -Path 'detail') -Vals @(Get-FmpValue -Data $l -Path 'values')
                 $items.Add((Get-FmpText 'report.limitations.module' -Vals @($modName, $txt)))
             }
