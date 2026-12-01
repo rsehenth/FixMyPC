@@ -459,7 +459,8 @@ $disk['activeIntervals'] = 1
 $edges['observation']['memory']['availableMB']['avg'] = 350
 $edges['observation']['memory']['commitPct']['max'] = 95
 $edgeDx = (Invoke-FmpDx -Doc $edges -Symptom 'slow').Dx
-Assert-FmpEqual -Name 'um intervalo de latencia alta e sinal parcial' -Expected 'partial' -Actual (Get-FmpQ $edgeDx 'storage_slow')['answer']
+# 0.2.3: a single slow interval is not a pattern; it stays unknown instead of a partial signal.
+Assert-FmpEqual -Name 'um unico intervalo de latencia alta nao vira sinal parcial' -Expected 'unknown' -Actual (Get-FmpQ $edgeDx 'storage_slow')['answer']
 Assert-FmpTrue -Name 'commit alto sem paginacao medida nao sustenta hipotese de I/O por paginacao' -Condition ((Get-FmpQ $edgeDx 'memory_pressure')['answer'] -eq 'yes' -and (Get-FmpQ $edgeDx 'storage_busy')['alternativeKeys'] -notcontains 'diag.alt.paging_io')
 $oldEvent = [ordered]@{ provider = 'Kernel-Power'; eventId = 41; count = 2; firstSeen = '2026-09-01T00:00:00Z'; lastSeen = '2026-09-02T00:00:00Z' }
 $edges['events']['logs']['System']['groups'] = @($oldEvent)
@@ -498,7 +499,7 @@ $htmlEn = [System.Net.WebUtility]::HtmlDecode((Get-FmpRenderHtml -Sanitized (Inv
 Assert-FmpTrue -Name 'camada 1 (resultado) vem antes da pontuacao' -Condition ($htmlPt.IndexOf('id="diagnosis"') -gt 0 -and $htmlPt.IndexOf('id="diagnosis"') -lt $htmlPt.IndexOf('id="summary"'))
 Assert-FmpTrue -Name 'separador de detalhes tecnicos antes dos achados das regras' -Condition ($htmlPt.IndexOf('class="layer-sep"') -gt $htmlPt.IndexOf('id="summary"') -and $htmlPt.IndexOf('class="layer-sep"') -lt $htmlPt.IndexOf('id="findings"'))
 Assert-FmpTrue -Name 'camada 2 com medicoes e historico' -Condition ($htmlPt.Contains('id="observation"') -and $htmlPt.Contains('Medições e histórico'))
-Assert-FmpTrue -Name 'cada achado mostra O que observamos / Por que importa / O que voce pode fazer' -Condition ($htmlPt.Contains('Por que isso importa') -and $htmlPt.Contains('O que você pode fazer') -and $htmlEn.Contains('Why it matters') -and $htmlEn.Contains('What you can do'))
+Assert-FmpTrue -Name 'cada achado mostra O que encontramos / pode significar / O que verificar' -Condition ($htmlPt.Contains('O que encontramos') -and $htmlPt.Contains('O que isso pode significar') -and $htmlPt.Contains('O que verificar') -and $htmlEn.Contains('What we found') -and $htmlEn.Contains('What it may mean') -and $htmlEn.Contains('What to check'))
 $dxSection = $htmlPt.Substring($htmlPt.IndexOf('id="diagnosis"'), $htmlPt.IndexOf('id="summary"') - $htmlPt.IndexOf('id="diagnosis"'))
 Assert-FmpTrue -Name 'nenhum campo do resumo foi apagado pela sanitizacao' -Condition ($dxSection -notmatch '<Redacted>')
 Assert-FmpTrue -Name 'botao Imprimir / Salvar em PDF preservado' -Condition ($htmlPt -match 'id="fmp-print"' -and @([regex]::Matches($htmlPt, '<script')).Count -eq 1)

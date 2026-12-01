@@ -90,6 +90,7 @@
       "commitHighPct": 90,
       "diskLatencyHighMs": 50,
       "diskLatencyWarnMs": 20,
+      "diskLatencyMinActiveIntervals": 5,
       "diskQueueBusy": 1,
       "diskQueuePeak": 4,
       "bootSlowMainPathMs": 60000,

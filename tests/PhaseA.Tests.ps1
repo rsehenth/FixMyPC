@@ -477,8 +477,8 @@ foreach ($lang in @('pt-BR', 'en')) {
     Assert-FmpTrue -Name ('offline, sem recurso externo: ' + $lang) -Condition ($html -notmatch '(?i)<(script|link|img)[^>]+(src|href)="https?://')
     Assert-FmpTrue -Name ('sem grafico novo com falsa precisao: ' + $lang) -Condition ($html -notmatch '(?i)<canvas')
     $needles = @('Display 4101', 'nvlddmkm', 'ExampleHiddenApp')
-    if ($lang -eq 'pt-BR') { $needles += @('Maiores consumidores de memória comprometida', 'Maiores consumidores de I/O', 'Consumo por aplicativo', 'Eventos diagnósticos do Windows', 'Linha do tempo dos incidentes', 'Evidências correlacionadas', 'Hipótese provável') }
-    else { $needles += @('Top committed memory consumers', 'Top I/O consumers', 'Usage by application', 'Windows diagnostic events', 'Incident timeline', 'Evidence correlated in time', 'Likely hypothesis') }
+    if ($lang -eq 'pt-BR') { $needles += @('Maiores consumidores de memória comprometida', 'Maiores consumidores de I/O', 'Consumo por aplicativo', 'Eventos diagnósticos do Windows', 'Linha do tempo dos incidentes', 'Evidências correlacionadas', 'O que isso pode significar') }
+    else { $needles += @('Top committed memory consumers', 'Top I/O consumers', 'Usage by application', 'Windows diagnostic events', 'Incident timeline', 'Evidence correlated in time', 'What it may mean') }
     $htmlText = [System.Net.WebUtility]::HtmlDecode($html)
     foreach ($needle in $needles) { Assert-FmpTrue -Name ('HTML mostra "' + $needle + '" (' + $lang + ')') -Condition ($htmlText.Contains($needle)) }
     Assert-FmpTrue -Name ('relatorio dentro do limite de 8 MiB: ' + $lang) -Condition ([System.Text.UTF8Encoding]::new($false).GetBytes($html).Length -lt 8MB)

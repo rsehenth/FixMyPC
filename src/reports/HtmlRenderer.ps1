@@ -197,6 +197,19 @@ function ConvertTo-FmpCellText {
     return Get-FmpEsc $Value
 }
 
+function Get-FmpCellClass {
+    # Short atoms must never split mid-word in narrow print columns ("Runnin|g", "1000|0", "16:20|UTC"):
+    # single tokens up to 16 characters, numbers with a short unit, UTC dates and versions stay on one line.
+    # Longer values (service ids, providers, paths) keep wrapping anywhere so no table overflows the page.
+    param([string]$Html)
+    # Matched on the escaped text (entities such as &lt; or &#176; count as part of the token).
+    $t = $Html.Trim()
+    if ($t -match '^\S{1,16}$' -or $t -match '^[0-9][0-9.,]*\s?(%|[KMGT]?B|ms|s|h|MHz|GHz|&#176;C)?$' -or $t -match '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})? UTC$') {
+        return ' class="nw"'
+    }
+    return ''
+}
+
 function ConvertTo-FmpTable {
     # Data table. Every cell carries its column label (data-label) so the
     # print/phone layouts can stack rows without losing the header.
@@ -221,7 +234,8 @@ function ConvertTo-FmpTable {
         [void]$sb.Append('<tr>')
         foreach ($c in $Columns) {
             $v = Get-FmpValue -Data $r -Path $c.k
-            [void]$sb.Append('<td data-label="' + (ConvertTo-FmpHtmlAttr (Get-FmpText $c.h)) + '">' + (ConvertTo-FmpCellText -Value $v -Key $c.k) + '</td>')
+            $cell = ConvertTo-FmpCellText -Value $v -Key $c.k
+            [void]$sb.Append('<td' + (Get-FmpCellClass -Html $cell) + ' data-label="' + (ConvertTo-FmpHtmlAttr (Get-FmpText $c.h)) + '">' + $cell + '</td>')
         }
         [void]$sb.Append('</tr>')
     }
@@ -469,6 +483,84 @@ function Get-FmpFindingsSectionHtml {
 # ---------------------------------------------------------------------
 # Executive summary (score, coverage, confidence, severity counts)
 # ---------------------------------------------------------------------
+function Get-FmpDxCounts {
+    # Investigation counts derived from the diagnosis object (no new data): applicable questions answered,
+    # checks skipped by the chosen mode, and history questions with recorded occurrences.
+    param([object]$Dx)
+    $qs = @(Get-FmpValue $Dx 'questions' | Where-Object { $null -ne $_ })
+    $rel = @($qs | Where-Object { [string](Get-FmpValue $_ 'relevance') -eq 'high' })
+    return [ordered]@{
+        relevant     = $rel.Count
+        answered     = @($rel | Where-Object { [string](Get-FmpValue $_ 'answer') -in @('yes', 'no', 'partial') }).Count
+        notCollected = @($qs | Where-Object { [string](Get-FmpValue $_ 'answer') -eq 'not_collected' }).Count
+        inconclusive = @($qs | Where-Object { [string](Get-FmpValue $_ 'answer') -in @('unknown', 'partial_unknown', 'access_denied', 'unsupported', 'error') }).Count
+        history      = @($qs | Where-Object { [string](Get-FmpValue $_ 'window') -eq 'history' -and [string](Get-FmpValue $_ 'answer') -in @('yes', 'partial') }).Count
+        crash        = @($qs | Where-Object { [string](Get-FmpValue $_ 'id') -eq 'crash_history' -and [string](Get-FmpValue $_ 'answer') -in @('yes', 'partial') }).Count -gt 0
+        keyFindings  = @(Get-FmpValue $Dx 'keyFindings' | Where-Object { $null -ne $_ }).Count
+    }
+}
+
+function Get-FmpScoreReadingText {
+    # What the number means for this run, derived from the score and diagnosis objects: scored checks
+    # left out of the calculation, findings kept outside the base score and historical occurrences.
+    param([object]$Score, [object]$Ordered, [object]$Dx)
+    $parts = New-Object System.Collections.Generic.List[string]
+    $app = ConvertTo-FmpNullableInt (Get-FmpValue $Score 'applicableChecks')
+    $cov = ConvertTo-FmpNullableInt (Get-FmpValue $Score 'coveredChecks')
+    if ($null -ne $app -and $null -ne $cov -and $app -gt $cov) {
+        $parts.Add((Get-FmpText 'report.score.reading.inconclusive' -Vals @((Get-FmpNum -Value ($app - $cov)))))
+    }
+    $extra = @($Ordered.extra).Count
+    if ($extra -gt 0) { $parts.Add((Get-FmpText 'report.score.reading.extra' -Vals @((Get-FmpNum -Value $extra)))) }
+    if ($null -ne $Dx) {
+        $c = Get-FmpDxCounts $Dx
+        $eventFindings = @(@($Ordered.base) | Where-Object { [string](Get-FmpValue $_.f 'category') -eq 'events' }).Count
+        if ($c.crash -and $eventFindings -eq 0) { $parts.Add((Get-FmpText 'report.score.reading.historyNotScored')) }
+        elseif ($c.history -gt 0) { $parts.Add((Get-FmpText 'report.score.reading.history')) }
+    }
+    $scoreVal = ConvertTo-FmpNullableDouble (Get-FmpValue $Score 'score')
+    if ($null -ne $scoreVal -and $scoreVal -ge 90) { $parts.Add((Get-FmpText 'report.score.reading.notPerfect')) }
+    return ($parts.ToArray() -join ' ')
+}
+
+function Get-FmpGlanceHtml {
+    # First-page overview: the numbers a reader needs before the details. Every item is read from the
+    # document; anything missing is omitted instead of filled in.
+    param([object]$D, [object]$Ordered)
+    $score = Get-FmpValue $D 'healthScore'
+    $dx = Get-FmpValue $D 'diagnosis'
+    $items = New-Object System.Collections.Generic.List[string]
+    $status = [string](Get-FmpValue $score 'status')
+    $scoreVal = Get-FmpValue $score 'score'
+    $scoreTxt = Get-FmpText 'report.value.unavailable'
+    if ($status -ne 'unavailable' -and $null -ne $scoreVal) { $scoreTxt = (Get-FmpNum -Value $scoreVal) + '/100' }
+    $items.Add((Get-FmpMetaItemHtml -LabelKey ('score.status.' + $status) -Value $scoreTxt))
+    $covRaw = Get-FmpValue $score 'coveragePct'
+    if ($null -ne $covRaw) {
+        $items.Add((Get-FmpMetaItemHtml -LabelKey 'report.summary.coverage' -Value ((Format-FmpPercent -Value $covRaw -Language $script:FmpLanguage) + ' (' + (Get-FmpNum -Value (Get-FmpValue $score 'coveredChecks')) + '/' + (Get-FmpNum -Value (Get-FmpValue $score 'applicableChecks')) + ')')))
+    }
+    $conf = [string](Get-FmpValue $score 'confidence')
+    if ($conf -ne '') { $items.Add((Get-FmpMetaItemHtml -LabelKey 'report.summary.confidence' -Value (Get-FmpText ('confidence.' + $conf)))) }
+    $findTxt = Get-FmpText 'report.glance.findings.base' -Vals @((Get-FmpNum -Value @($Ordered.base).Count))
+    if ($null -ne $dx) { $findTxt += ' ' + [char]0x00B7 + ' ' + (Get-FmpText 'report.glance.findings.dx' -Vals @((Get-FmpNum -Value (Get-FmpDxCounts $dx).keyFindings))) }
+    $items.Add((Get-FmpMetaItemHtml -LabelKey 'report.glance.findings' -Value $findTxt))
+    $sc = Get-FmpNativeSmartCoverage (Get-FmpValue $D 'storage')
+    if ($sc.total -gt 0 -and $sc.attempted -gt 0) {
+        $smartShort = Get-FmpText 'report.glance.smartRead' -Vals @((Get-FmpNum -Value $sc.read), (Get-FmpNum -Value $sc.total))
+        if ($sc.read -gt 0) { $smartShort += '; ' + (Get-FmpText $(if ($sc.attention) { 'report.glance.smartAttention' } else { 'report.glance.smartOk' })) }
+        $items.Add((Get-FmpMetaItemHtml -LabelKey 'report.glance.smart' -Value $smartShort))
+    }
+    $next = ''
+    $firstKey = @(Get-FmpValue $dx 'keyFindings' | Where-Object { $null -ne $_ }) | Select-Object -First 1
+    if ($null -ne $firstKey) { $next = [string](Get-FmpValue $firstKey 'whatToDo') }
+    if ([string]::IsNullOrWhiteSpace($next)) { $next = [string](@(Get-FmpValue $dx 'nextStepsText') | Select-Object -First 1) }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('<section class="glance" aria-label="' + (ConvertTo-FmpHtmlAttr (Get-FmpText 'report.glance.title')) + '"><dl class="glance-list">' + ($items.ToArray() -join ''))
+    if (-not [string]::IsNullOrWhiteSpace($next)) { [void]$sb.Append('<div class="glance-next"><dt>' + (Get-FmpEsc (Get-FmpText 'report.glance.next')) + '</dt><dd>' + (Get-FmpEsc $next) + '</dd></div>') }
+    [void]$sb.Append('</dl></section>')
+    return $sb.ToString()
+}
+
 function Get-FmpSummaryBodyHtml {
     param([object]$Score, [object]$Ordered, [string]$Intro, [object]$Dx, [object]$Storage)
     $status = [string](Get-FmpValue -Data $Score -Path 'status')
@@ -544,16 +636,34 @@ function Get-FmpSummaryBodyHtml {
     if ($null -ne $Dx) {
         $dxCoverage = Get-FmpValue $Dx 'coveragePct'
         $dxCovText = Get-FmpText 'report.value.unavailable'
-        if ($null -ne $dxCoverage) { $dxCovText = Format-FmpPercent -Value $dxCoverage -Language $script:FmpLanguage }
-        [void]$sb.Append('<div><dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.coverage')) + '</dt><dd>' + (Get-FmpEsc $dxCovText) + '</dd></div>')
+        $dxCounts = Get-FmpDxCounts $Dx
+        $dxSub = ''
+        if ($null -ne $dxCoverage) {
+            $dxCovText = Format-FmpPercent -Value $dxCoverage -Language $script:FmpLanguage
+            # The percentage covers only the questions applicable to the symptom, never every check of the system.
+            $dxSub = ' <span class="sub">' + (Get-FmpEsc (Get-FmpText 'report.diag.coverage.of' -Vals @((Get-FmpNum -Value $dxCounts.answered), (Get-FmpNum -Value $dxCounts.relevant)))) + '</span>'
+        }
+        [void]$sb.Append('<div><dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.coverage')) + '</dt><dd>' + (Get-FmpEsc $dxCovText) + $dxSub + '</dd></div>')
     }
     [void]$sb.Append('</dl>')
+    $reading = Get-FmpScoreReadingText -Score $Score -Ordered $Ordered -Dx $Dx
+    if ($reading -ne '') { [void]$sb.Append('<p class="score-reading">' + (Get-FmpEsc $reading) + '</p>') }
+    if ($null -ne $Dx) {
+        # Separate counts: what entered the score, what the investigation found, and what stayed open.
+        [void]$sb.Append('<ul class="count-strip">')
+        foreach ($ci in @(
+                @('report.counts.base', @($Ordered.base).Count), @('report.counts.dx', $dxCounts.keyFindings),
+                @('report.counts.inconclusive', $dxCounts.inconclusive), @('report.counts.notCollected', $dxCounts.notCollected))) {
+            if ($ci[0] -eq 'report.counts.notCollected' -and $ci[1] -eq 0) { continue }
+            [void]$sb.Append('<li><span class="n">' + (Get-FmpEsc (Get-FmpNum -Value $ci[1])) + '</span> ' + (Get-FmpEsc (Get-FmpText $ci[0] -Vals @((Get-FmpNum -Value $ci[1])))) + '</li>')
+        }
+        [void]$sb.Append('</ul>')
+    }
     [void]$sb.Append('<p class="small muted">' + (Get-FmpEsc (Get-FmpText 'report.summary.coverage.note')) + '</p>')
-    $limitedDisks = @(Get-FmpValue $Storage 'physicalDisks' | Where-Object {
-        $null -ne (Get-FmpValue $_ 'reliability') -and (Get-FmpValue $_ 'reliability.coverage') -ne 'available'
-    }).Count
-    if ($limitedDisks -gt 0) {
-        [void]$sb.Append('<p class="small"><a href="#storage">' + (Get-FmpEsc (Get-FmpText 'report.summary.storageLimited' -Vals @($limitedDisks))) + '</a></p>')
+    # Native SMART coverage, not the Windows Storage counters (an access-denied cmdlet is not a failed SMART read).
+    $smartLine = Get-FmpSmartCoverageText -D ([ordered]@{ storage = $Storage }) -Short
+    if ($smartLine -ne '') {
+        [void]$sb.Append('<p class="small"><a href="#storage">' + (Get-FmpEsc $smartLine) + '</a></p>')
     }
 
     # Findings by severity (base score findings only): proportional bar + legend.
@@ -712,8 +822,10 @@ function Get-FmpHardwareSectionHtml {
 
     [void]$sb.Append('<h3>' + (Get-FmpEsc (Get-FmpText 'report.hardware.disks')) + '</h3>')
     [void]$sb.Append((ConvertTo-FmpTable -Rows (Get-FmpValue -Data $D -Path 'system.disks') -Columns @(
-        @{ k = 'model'; h = 'table.name' }, @{ k = 'sizeBytes'; h = 'table.size' }, @{ k = 'status'; h = 'table.status' }, @{ k = 'interfaceType'; h = 'table.type' }
+        @{ k = 'model'; h = 'table.name' }, @{ k = 'sizeBytes'; h = 'table.size' }, @{ k = 'status'; h = 'table.status' }, @{ k = 'interfaceType'; h = 'table.interfaceWmi' }
     )))
+    # Win32_DiskDrive reports NVMe as SCSI and SATA as IDE; the storage cards carry the verified bus and media.
+    [void]$sb.Append('<p class="small muted">' + (Get-FmpEsc (Get-FmpText 'report.hardware.disks.interfaceNote')) + '</p>')
 
     [void]$sb.Append('<h3>' + (Get-FmpEsc (Get-FmpText 'report.hardware.volumes')) + '</h3>')
     $vols = Get-FmpValue -Data $D -Path 'system.volumes'
@@ -965,7 +1077,7 @@ function Get-FmpDiskReliabilityHtml {
     }
     $snAttention = [string](Get-FmpValue $sn 'attention')
     $kind = if ($predictState -eq 'yes') { 'warn' } else { 'neutral' }
-    $note = if ($predictState -eq 'yes') { 'predicted' } elseif ($snAttention -eq 'critical') { 'nativeCritical' } elseif ($snAttention -eq 'warning') { 'nativeAttention' } else { $coverage }
+    $note = if ($predictState -eq 'yes') { 'predicted' } elseif ($snAttention -eq 'critical') { 'nativeCritical' } elseif ($snAttention -eq 'warning') { 'nativeAttention' } elseif ($coverage -ne 'available' -and (Test-FmpNativeSmartRead $Disk)) { 'nativeNoAlert' } else { $coverage }
     if ($note -in @('predicted', 'nativeCritical', 'nativeAttention')) { $kind = 'warn' }
     [void]$sb.Append((Get-FmpCalloutHtml -Kind $kind -Text (Get-FmpText ('report.storage.conclusion.' + $note))))
     [void]$sb.Append('</article>')
@@ -978,41 +1090,37 @@ function Get-FmpSmartNativeSummaryHtml {
     # which additional checks stayed unavailable. Never a health verdict:
     # read numbers and their coverage come from the collected document.
     param([object]$D)
-    $total = 0
-    $read = 0
-    $signals = $false
-    foreach ($disk in @(Get-FmpValue $D 'storage.physicalDisks')) {
-        if ($null -eq $disk) { continue }
-        $total++
-        $sn = Get-FmpValue $disk 'smartNative'
-        if ($null -eq $sn) { continue }
-        if ((Get-FmpValue $sn 'identity') -notin @('verified', 'device-number')) { continue }
-        if ((Get-FmpValue $sn 'state') -notin @('ok', 'partial')) { continue }
-        if ((Get-FmpEntries (Get-FmpValue $sn 'metrics')).Count -eq 0) { continue }
-        $read++
-        if ((Get-FmpValue $disk 'reliability.predictFailure') -eq $true -or
-            [string](Get-FmpValue $sn 'attention') -in @('warning', 'critical')) { $signals = $true }
+    $text = Get-FmpSmartCoverageText $D
+    if ($text -eq '') { return '' }
+    return '<p class="small">' + (Get-FmpEsc $text) + '</p>'
+}
+
+function Get-FmpSmartCoverageText {
+    # One data-derived sentence set for 4/4, n/m and 0/m native coverage. Complementary Windows sources are
+    # named separately, so an access-denied Windows counter never reads as a failed SMART query.
+    param([object]$D, [switch]$Short)
+    $c = Get-FmpNativeSmartCoverage (Get-FmpValue $D 'storage')
+    # Documents from before the native reader (or runs that never attempted it) keep their own SMART wording.
+    if ($c.total -eq 0 -or $c.attempted -eq 0) { return '' }
+    $parts = New-Object System.Collections.Generic.List[string]
+    $readTxt = Get-FmpNum -Value $c.read
+    $totalTxt = Get-FmpNum -Value $c.total
+    if ($c.read -eq 0) { $parts.Add((Get-FmpText 'report.storage.smart.nativeNone' -Vals @($totalTxt))) }
+    elseif ($c.read -ge $c.total) { $parts.Add((Get-FmpText 'report.storage.smart.nativeAll' -Vals @($readTxt))) }
+    else { $parts.Add((Get-FmpText 'report.storage.smart.nativeSome' -Vals @($readTxt, $totalTxt, (Get-FmpNum -Value ($c.total - $c.read))))) }
+    if ($c.read -gt 0) {
+        if ($c.attention) { $parts.Add((Get-FmpText 'report.storage.smart.attention')) }
+        else { $parts.Add((Get-FmpText 'report.storage.smart.noCritical')) }
     }
-    if ($read -eq 0) { return '' }
-    $parts = @()
-    if ($total -gt 0 -and $read -ge $total) {
-        $parts += (Get-FmpText 'report.storage.smart.nativeAll' -Vals @((Get-FmpNum -Value $read -Decimals 0)))
-    }
-    else {
-        $parts += (Get-FmpText 'report.storage.smart.nativeSome' -Vals @((Get-FmpNum -Value $read -Decimals 0), (Get-FmpNum -Value $total -Decimals 0)))
-    }
-    if ($signals) { $parts += (Get-FmpText 'report.storage.smart.attention') }
-    else { $parts += (Get-FmpText 'report.storage.smart.noCritical') }
+    if ($Short) { return ($parts.ToArray() -join ' ') }
+    # Complementary sources: per-disk Windows Storage/CIM/predictor states, or the run-level WMI predictor.
     $smart = Get-FmpValue $D 'storage.smart'
-    $checked = 0
-    if ($null -ne $smart) { $checked = ConvertTo-FmpNullableInt (Get-FmpValue $smart 'checked') }
     $wmiChecked = ConvertTo-FmpNullableInt (Get-FmpValue $smart 'wmiChecked')
-    if ($null -ne $wmiChecked) { $checked = $wmiChecked }
-    if ($null -eq $smart -or [string](Get-FmpValue $smart 'status') -ne 'ok' -or $checked -lt $total) {
-        $parts += (Get-FmpText 'report.storage.smart.additionalUnavailable')
-    }
-    $parts += (Get-FmpText 'report.storage.smart.notGuarantee')
-    return '<p class="small">' + (Get-FmpEsc ($parts -join ' ')) + '</p>'
+    if ($null -eq $wmiChecked) { $wmiChecked = ConvertTo-FmpNullableInt (Get-FmpValue $smart 'checked') }
+    $wmiGap = ($null -eq $smart -or [string](Get-FmpValue $smart 'status') -ne 'ok' -or $wmiChecked -lt $c.total)
+    if ($c.complementaryGaps -gt 0 -or $wmiGap) { $parts.Add((Get-FmpText 'report.storage.smart.additionalUnavailable')) }
+    if ($c.read -gt 0) { $parts.Add((Get-FmpText 'report.storage.smart.notGuarantee')) }
+    return ($parts.ToArray() -join ' ')
 }
 
 function Get-FmpStorageSectionHtml {
@@ -1093,7 +1201,7 @@ function Get-FmpResourcesSectionHtml {
             [void]$sb.Append('<p class="small">' + (Get-FmpEsc (Get-FmpText 'report.resources.memory.commit' -Vals @(
                 (Format-FmpBytes -Bytes (Get-FmpValue -Data $mem -Path 'committedBytes') -Language $script:FmpLanguage),
                 (Format-FmpBytes -Bytes (Get-FmpValue -Data $mem -Path 'commitLimitBytes') -Language $script:FmpLanguage),
-                (Get-FmpNum -Value $commitPct -Decimals 1)))) + '</p>')
+                (Get-FmpNum -Value $commitPct -Decimals 1)))) + ' <span class="muted">' + (Get-FmpEsc (Get-FmpText 'report.resources.memory.commitNote')) + '</span></p>')
         }
     }
     else {
@@ -1142,6 +1250,12 @@ function Get-FmpResourcesSectionHtml {
     [void]$sb.Append((ConvertTo-FmpTable -Rows (Get-FmpValue -Data $D -Path 'performance.topProcessesByCpu') -Columns @(
         @{ k = 'name'; h = 'table.name' }, @{ k = 'idProcess'; h = 'table.pid' }, @{ k = 'percentProcessorTime'; h = 'table.value' }
     ) -MaxRows 10))
+    # Per-process CPU is scaled per logical processor: say what 100% means on this machine and convert the top value.
+    $logical = ConvertTo-FmpNullableDouble (Get-FmpValue -Data $D -Path 'system.cpu.logicalProcessors')
+    $topCpu = ConvertTo-FmpNullableDouble (Get-FmpValue -Data (@(Get-FmpValue -Data $D -Path 'performance.topProcessesByCpu') | Select-Object -First 1) -Path 'percentProcessorTime')
+    if ($null -ne $logical -and $logical -gt 0 -and $null -ne $topCpu) {
+        [void]$sb.Append('<p class="small muted">' + (Get-FmpEsc (Get-FmpText 'report.resources.topcpu.scale' -Vals @((Get-FmpNum -Value $logical), (Format-FmpPercent -Value $topCpu -Language $script:FmpLanguage), (Format-FmpPercent -Value ($topCpu / $logical) -Language $script:FmpLanguage)))) + '</p>')
+    }
     $pf = Get-FmpValue -Data $D -Path 'performance.pagefile'
     if ($null -ne $pf) {
         $pfAlloc = ConvertTo-FmpNullableDouble (Get-FmpValue -Data $pf -Path 'allocatedMB')
@@ -1391,7 +1505,10 @@ function Get-FmpRecommendationsSectionHtml {
             [void]$sb.Append('<li class="small">' + (Get-FmpEsc $h) + '</li>')
         }
     }
-    $actions = @(Get-FmpValue $Diagnostic 'diagnosis.keyFindings' | Where-Object { (Get-FmpValue $_ 'kind') -eq 'question' } | ForEach-Object { Get-FmpValue $_ 'whatToDo' })
+    # Investigation actions are already printed with their finding; repeat only a pointer, not the text.
+    $dxKeys = @(Get-FmpValue $Diagnostic 'diagnosis.keyFindings' | Where-Object { (Get-FmpValue $_ 'kind') -eq 'question' })
+    $actions = @()
+    if ($dxKeys.Count -gt 0) { $actions = @(Get-FmpText 'report.recommendations.seeKeyFindings' -Vals @((@($dxKeys | ForEach-Object { [string](Get-FmpValue $_ 'title') }) -join '; '))) }
     foreach ($g in @($actions + @(Get-FmpText 'report.recommendations.generic' -Vals @()))) {
         if ([string]::IsNullOrWhiteSpace([string]$g)) { continue }
         [void]$sb.Append('<li class="small">' + (Get-FmpEsc $g) + '</li>')
@@ -1534,16 +1651,14 @@ function Get-FmpDiagnosisSectionHtml {
         if ((Get-FmpValue $k 'answer') -eq 'yes' -and (Get-FmpValue $k 'relevance') -eq 'high') { $cls = 'review_recommended' }
         [void]$sb.Append('<article class="finding ' + $cls + '" aria-labelledby="dx-' + $n + '"><div class="finding-head">' + (Get-FmpDiagAnswerBadge -Answer ([string](Get-FmpValue $k 'answer'))) + '<h3 id="dx-' + $n + '">' + (Get-FmpEsc (Get-FmpValue $k 'title')) + '</h3></div><dl>')
         [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.observed')) + '</dt><dd>' + (ConvertTo-FmpNoBreakIds (Get-FmpEsc (Get-FmpValue $k 'observed'))) + '</dd>')
-        $hyp = Get-FmpValue $k 'hypothesis'
-        if (-not [string]::IsNullOrWhiteSpace([string]$hyp)) { [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.hypothesis')) + '</dt><dd>' + (ConvertTo-FmpNoBreakIds (Get-FmpEsc $hyp)) + '</dd>') }
+        # Four questions per finding: what we found, what it may mean, what to check, why we cannot conclude yet.
+        $meaning = @(@((Get-FmpValue $k 'hypothesis'), (Get-FmpValue $k 'why')) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }) -join ' '
+        if ($meaning -ne '') { [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.hypothesis')) + '</dt><dd>' + (ConvertTo-FmpNoBreakIds (Get-FmpEsc $meaning)) + '</dd>') }
         $sup = @(Get-FmpValue $k 'supporting' | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
         if ($sup.Count -gt 0) { [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.supporting')) + '</dt><dd>' + (ConvertTo-FmpNoBreakIds (Get-FmpEsc ($sup -join ' '))) + '</dd>') }
-        [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.why')) + '</dt><dd>' + (ConvertTo-FmpNoBreakIds (Get-FmpEsc (Get-FmpValue $k 'why'))) + '</dd>')
         [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.action')) + '</dt><dd>' + (Get-FmpEsc (Get-FmpValue $k 'whatToDo')) + '</dd>')
-        $alts = @(Get-FmpValue $k 'alternatives')
-        if ($alts.Count -gt 0) { [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.alternatives')) + '</dt><dd>' + (Get-FmpEsc ($alts -join ' ')) + '</dd>') }
-        $lims = @(Get-FmpValue $k 'limitations')
-        if ($lims.Count -gt 0) { [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.field.limitations')) + '</dt><dd>' + (Get-FmpEsc ($lims -join ' ')) + '</dd>') }
+        $open = @(@(Get-FmpValue $k 'limitations') + @(Get-FmpValue $k 'alternatives') | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+        if ($open.Count -gt 0) { [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.cannotConclude')) + '</dt><dd>' + (ConvertTo-FmpNoBreakIds (Get-FmpEsc ($open -join ' '))) + '</dd>') }
         $src = (Get-FmpText 'report.diag.f.sourceValue' -Vals @([string](Get-FmpValue $k 'source'), (Get-FmpText ('report.diag.windowKind.' + [string](Get-FmpValue $k 'window'))), (Get-FmpText ('confidence.' + [string](Get-FmpValue $k 'confidence'))), (Get-FmpText ('report.diag.relevance.' + [string](Get-FmpValue $k 'relevance')))))
         [void]$sb.Append('<dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.f.source')) + '</dt><dd class="small muted">' + (Get-FmpEsc $src) + '</dd>')
         [void]$sb.Append('</dl></article>')
@@ -1913,15 +2028,19 @@ function Get-FmpObservationSectionHtml {
     $dx = Get-FmpValue $D 'diagnosis'
     if ($null -ne $dx) {
         [void]$sb.Append('<h3>' + (Get-FmpEsc (Get-FmpText 'report.obs.allQuestions')) + '</h3>')
-        $qRows = New-Object System.Collections.Generic.List[object]
+        # Two columns instead of six: the answer gets the width, and source/confidence/relevance travel as one
+        # meta line under the question, so print columns never shrink to a few letters ("perfor|mance").
+        [void]$sb.Append('<div class="scroll-x"><table class="data stack qtable"><thead><tr><th scope="col">' + (Get-FmpEsc (Get-FmpText 'report.obs.col.question')) + '</th><th scope="col">' + (Get-FmpEsc (Get-FmpText 'report.obs.col.answer')) + '</th></tr></thead><tbody>')
         foreach ($q in @(Get-FmpValue $dx 'questions')) {
-            $qRows.Add([ordered]@{ q = (Get-FmpText ('diag.q.' + [string](Get-FmpValue $q 'id') + '.label')); text = (Get-FmpValue $q 'text')
-                rel = (Get-FmpText ('report.diag.relevance.' + [string](Get-FmpValue $q 'relevance'))); conf = (Get-FmpText ('confidence.' + [string](Get-FmpValue $q 'confidence')))
-                src = (Get-FmpValue $q 'source'); alt = (@(Get-FmpValue $q 'alternatives') -join ' ') })
+            $meta = (Get-FmpText ('confidence.' + [string](Get-FmpValue $q 'confidence'))) + ' ' + [char]0x00B7 + ' ' + (Get-FmpText ('report.diag.relevance.' + [string](Get-FmpValue $q 'relevance'))) + ' ' + [char]0x00B7 + ' ' + [string](Get-FmpValue $q 'source')
+            $metaLabel = (Get-FmpText 'report.field.confidence') + ' / ' + (Get-FmpText 'report.obs.col.relevance') + ' / ' + (Get-FmpText 'report.obs.col.source')
+            [void]$sb.Append('<tr><td data-label="' + (ConvertTo-FmpHtmlAttr (Get-FmpText 'report.obs.col.question')) + '"><strong>' + (Get-FmpEsc (Get-FmpText ('diag.q.' + [string](Get-FmpValue $q 'id') + '.label'))) + '</strong><span class="qmeta" title="' + (ConvertTo-FmpHtmlAttr $metaLabel) + '">' + (Get-FmpEsc $meta) + '</span></td>')
+            [void]$sb.Append('<td data-label="' + (ConvertTo-FmpHtmlAttr (Get-FmpText 'report.obs.col.answer')) + '">' + (Get-FmpDiagAnswerBadge -Answer ([string](Get-FmpValue $q 'answer'))) + ' ' + (ConvertTo-FmpNoBreakIds (Get-FmpEsc (Get-FmpValue $q 'text'))))
+            $alts = @(Get-FmpValue $q 'alternatives' | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+            if ($alts.Count -gt 0) { [void]$sb.Append('<span class="qalt">' + (Get-FmpEsc ((Get-FmpText 'report.diag.f.alternatives') + ': ' + ($alts -join ' '))) + '</span>') }
+            [void]$sb.Append('</td></tr>')
         }
-        [void]$sb.Append((ConvertTo-FmpTable -Rows $qRows.ToArray() -Columns @(
-            @{ k = 'q'; h = 'report.obs.col.question' }, @{ k = 'text'; h = 'report.obs.col.answer' }, @{ k = 'rel'; h = 'report.obs.col.relevance' },
-            @{ k = 'conf'; h = 'report.field.confidence' }, @{ k = 'src'; h = 'report.obs.col.source' }, @{ k = 'alt'; h = 'report.diag.f.alternatives' })))
+        [void]$sb.Append('</tbody></table></div>')
     }
     return $sb.ToString()
 }
@@ -2017,11 +2136,11 @@ function Get-FmpHtmlReportText {
     $navItems = @()
     if ($null -ne $dx) { $navItems += , @('diagnosis', 'report.section.diagnosis') }
     $navItems += @(
-        @('summary', 'report.section.summary'), @('findings', 'report.section.findings'))
+        @('summary', 'report.section.summary'), @('findings', 'report.section.findings'), @('limitations', 'report.section.limitations'))
     if ($hasObservationPanel) { $navItems += , @('observation', 'report.section.observation') }
     $navItems += @(@('hardware', 'report.section.hardware'),
         @('storage', 'report.section.storagePerf'), @('startup', 'report.section.startup'), @('events', 'report.section.events'),
-        @('advanced', 'report.section.advanced'), @('limitations', 'report.section.limitations'),
+        @('advanced', 'report.section.advanced'),
         @('privacy', 'report.section.privacyNext'), @('methodology', 'report.section.methodology')
     )
     [void]$sb.Append('<nav class="toc" aria-label="' + (ConvertTo-FmpHtmlAttr (Get-FmpText 'report.nav.label')) + '"><ul>')
@@ -2029,6 +2148,8 @@ function Get-FmpHtmlReportText {
         [void]$sb.Append('<li><a href="#' + $ni[0] + '">' + (Get-FmpEsc (Get-FmpText $ni[1])) + '</a></li>')
     }
     [void]$sb.Append('</ul></nav><main id="main">')
+    $ordered = Get-FmpOrderedFindings -Analysis $Analysis
+    [void]$sb.Append((Get-FmpGlanceHtml -D $Diagnostic -Ordered $ordered))
 
     # ---- Layer 1: investigation result (plain language) ----
     if ($null -ne $dx) {
@@ -2041,7 +2162,6 @@ function Get-FmpHtmlReportText {
     $modules = @(Get-FmpValue -Data $Diagnostic -Path 'modules')
     $checks = @(Get-FmpValue -Data $Analysis -Path 'checks')
     $findings = @(Get-FmpValue -Data $Analysis -Path 'findings')
-    $ordered = Get-FmpOrderedFindings -Analysis $Analysis
     $unknownCount = @($checks | Where-Object { ([string](Get-FmpValue -Data $_ -Path 'state')) -in @('unknown', 'access_denied', 'unsupported', 'not_collected', 'error') }).Count
     $moduleDurations = 0
     foreach ($m in $modules) { $moduleDurations += [double](Get-FmpValue -Data $m -Path 'durationMs' -Default 0) }
@@ -2061,6 +2181,11 @@ function Get-FmpHtmlReportText {
     if ($null -ne $dx) { [void]$sb.Append('<p class="layer-sep">' + (Get-FmpEsc (Get-FmpText 'report.layer.details')) + '</p>') }
     [void]$sb.Append((Get-FmpPanelOpen -Id 'findings' -TitleKey 'report.section.findings' -Assets $assets -IconKey 'findings'))
     [void]$sb.Append((Get-FmpFindingsSectionHtml -Ordered $ordered))
+    [void]$sb.Append('</section>')
+
+    # ---- Limitations (right after the findings they qualify, before the hardware inventory) ----
+    [void]$sb.Append((Get-FmpPanelOpen -Id 'limitations' -TitleKey 'report.section.limitations' -Assets $assets))
+    [void]$sb.Append((Get-FmpLimitationsSectionHtml -D $Diagnostic -Score $Score))
     [void]$sb.Append('</section>')
     if ($hasObservationPanel) {
         [void]$sb.Append((Get-FmpPanelOpen -Id 'observation' -TitleKey 'report.section.observation' -Assets $assets))
@@ -2092,11 +2217,6 @@ function Get-FmpHtmlReportText {
     # ---- Advanced ----
     [void]$sb.Append((Get-FmpPanelOpen -Id 'advanced' -TitleKey 'report.section.advanced' -Assets $assets))
     [void]$sb.Append((Get-FmpAdvancedSectionHtml -D $Diagnostic))
-    [void]$sb.Append('</section>')
-
-    # ---- Limitations ----
-    [void]$sb.Append((Get-FmpPanelOpen -Id 'limitations' -TitleKey 'report.section.limitations' -Assets $assets))
-    [void]$sb.Append((Get-FmpLimitationsSectionHtml -D $Diagnostic -Score $Score))
     [void]$sb.Append('</section>')
 
     # ---- Privacy and next steps ----

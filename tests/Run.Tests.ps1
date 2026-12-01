@@ -1101,7 +1101,7 @@ $null = $oLimPt -match '(?s)<div class="score-card tone-provisional">(.*?)</div>
 $oCardPt = [string]$Matches[1]
 $null = $oLimEn -match '(?s)<div class="score-card tone-provisional">(.*?)</div><div class="exec-side">'
 $oCardEn = [string]$Matches[1]
-Assert-FmpTrue -Name 'nota provisoria PT-BR: o cartao diz que nao ha prova de saude e mostra a cobertura' -Condition ($oCardPt.Contains('Nenhum problema encontrado') -and $oCardPt.Contains('prova que') -and $oCardPt -match 'cobertura \d+')
+Assert-FmpTrue -Name 'nota provisoria PT-BR: o cartao diz que nao ha prova de saude e mostra a cobertura' -Condition ($oCardPt.Contains('foram encontrados problemas') -and $oCardPt.Contains('prova que') -and $oCardPt -match 'cobertura \d+')
 Assert-FmpTrue -Name 'nota provisoria EN: o cartao diz que nao ha prova de saude e mostra a cobertura' -Condition ($oCardEn.Contains('No problem was found') -and $oCardEn.Contains('does not prove') -and $oCardEn -match 'coverage \d+')
 $oOkHtml = Get-FmpRenderedHtml -Result $o0 -Lang 'en'
 Assert-FmpTrue -Name 'nota completa (ok): sem o aviso de cobertura parcial no cartao' -Condition (-not $oOkHtml.Contains('does not prove'))

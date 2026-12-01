@@ -1,0 +1,292 @@
+# =====================================================================
+# FIX MY PC - QualityUpgrade.Tests.ps1
+# Regressions for the defects shown by the 0.2.2-preview physical audits
+# (score reading, native SMART wording, stability history, latency sample,
+# pluralization, print layout). Synthetic documents ONLY: every disk,
+# event and timestamp below is invented and built from the public fixture
+# diag-healthy-full.json. Nothing here touches the host. Run:
+#   powershell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File tests\QualityUpgrade.Tests.ps1
+# -RenderDir <folder> also writes the synthetic Quick/Full reports (pt-BR, en) for visual review.
+# =====================================================================
+param([string]$RenderDir = '')
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3.0
+
+$root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $root 'src\common\Common.ps1')
+. (Join-Path $root 'src\security\ReadOnlyPolicy.ps1')
+. (Join-Path $root 'src\security\Privacy.ps1')
+. (Join-Path $root 'src\analysis\Evidence.ps1')
+. (Join-Path $root 'src\analysis\Rules.ps1')
+. (Join-Path $root 'src\analysis\HealthScore.ps1')
+. (Join-Path $root 'src\analysis\Diagnosis.ps1')
+. (Join-Path $root 'src\reports\HtmlRenderer.ps1')
+
+$script:PassCount = 0
+$script:FailCount = 0
+$script:Failures = New-Object System.Collections.Generic.List[string]
+$script:CurrentSuite = ''
+function Assert-FmpTrue {
+    param([Parameter(Mandatory)][string]$Name, [bool]$Condition, [string]$Detail = '')
+    if ($Condition) { $script:PassCount++; Write-Host ('  [PASS] ' + $Name) }
+    else {
+        $script:FailCount++
+        $msg = $Name
+        if ($Detail -ne '') { $msg = $msg + ' :: ' + $Detail }
+        $script:Failures.Add('[' + $script:CurrentSuite + '] ' + $msg)
+        Write-Host ('  [FAIL] ' + $msg) -ForegroundColor Red
+    }
+}
+function Assert-FmpEqual {
+    param([Parameter(Mandatory)][string]$Name, $Expected, $Actual)
+    Assert-FmpTrue -Name $Name -Condition ($Expected -eq $Actual) -Detail ('expected=' + $Expected + ' actual=' + $Actual)
+}
+function Start-FmpSuite { param([string]$Name) $script:CurrentSuite = $Name; Write-Host ('== ' + $Name + ' ==') }
+
+$ruleConfig = Get-FmpRuleConfig -Root $root
+$locPt = (Read-FmpJsonFile -Path (Join-Path $root 'locales\pt-BR.json')).Data
+$locEn = (Read-FmpJsonFile -Path (Join-Path $root 'locales\en.json')).Data
+
+# ---------------------------------------------------------------------
+# Synthetic documents
+# ---------------------------------------------------------------------
+function New-SynDisk {
+    param([int]$N, [string]$Kind, [bool]$Native)
+    $bus = 'SATA'; $media = 'SSD'
+    if ($Kind -eq 'nvme') { $bus = 'NVMe' }
+    if ($Kind -eq 'hdd') { $media = 'HDD' }
+    $metrics = [ordered]@{ temperatureC = 35 + $N; powerOnHours = 1000 + $N; powerCycles = 200 + $N }
+    $src = [ordered]@{ temperatureC = 'native-ata-stats' }
+    if ($Kind -eq 'nvme') {
+        $metrics = [ordered]@{ criticalWarning = 0; temperatureC = 44; availableSparePct = 100; availableSpareThresholdPct = 5; percentageUsed = 4
+            powerOnHours = 2000; powerCycles = 300; unsafeShutdowns = 25; mediaAndDataIntegrityErrors = 0; errorLogEntries = 120 }
+        $src = [ordered]@{ temperatureC = 'native-nvme' }
+    }
+    else { $metrics['reallocatedSectors'] = 0; $metrics['currentPendingSectors'] = 0; $metrics['offlineUncorrectable'] = 0; $metrics['udmaCrcErrors'] = $(if ($Kind -eq 'hdd') { 1 } else { 0 }) }
+    $sn = [ordered]@{ state = 'ok'; identity = 'verified'; attention = ''; metrics = $metrics; metricSources = $src; limitations = [ordered]@{}; divergences = @() }
+    $pred = $false; $predSrc = 'native'; $predState = 'ok'
+    if ($Kind -eq 'nvme') { $pred = $null; $predSrc = $null; $predState = 'access_denied' }
+    if (-not $Native) { $sn = [ordered]@{ state = 'access_denied'; identity = 'device-number'; attention = ''; metrics = [ordered]@{}; limitations = [ordered]@{} }; $pred = $null; $predSrc = $null }
+    $relMetrics = [ordered]@{}
+    $relSources = [ordered]@{}
+    if ($Native) { $relMetrics['Temperature'] = $metrics['temperatureC']; $relMetrics['PowerOnHours'] = $metrics['powerOnHours']; $relSources['Temperature'] = 'native'; $relSources['PowerOnHours'] = 'native' }
+    return [ordered]@{ index = $N; diskRef = ('device-' + $N); osDiskNumber = $N; friendlyName = ('Synthetic ' + $Kind.ToUpperInvariant() + ' Disk ' + $N); mediaType = $media; busType = $bus
+        diskType = $(if ($Kind -eq 'sata') { 'sata_ssd' } else { $Kind }); healthStatus = 'Healthy'; operationalStatus = 'Online'; sizeBytes = 1000204886016
+        reliability = [ordered]@{ coverage = 'partial'; confidence = 'high'; predictFailure = $pred; predictionSource = $predSrc
+            sources = [ordered]@{ counters = 'access_denied'; association = 'empty'; native = $(if ($Native) { 'ok' } else { 'access_denied' }); prediction = $predState }
+            metrics = $relMetrics; metricSources = $relSources }
+        smartNative = $sn }
+}
+
+function New-SynGroup {
+    param([string]$Provider, [int]$Id, [datetime[]]$Times, [int]$Level = 2)
+    $sorted = @($Times | Sort-Object -Descending)
+    return [ordered]@{ provider = $Provider; eventId = $Id; count = $sorted.Count; maxLevel = $Level; msgMissing = $true
+        firstSeen = $sorted[$sorted.Count - 1].ToString('yyyy-MM-ddTHH:mm:ssZ'); lastSeen = $sorted[0].ToString('yyyy-MM-ddTHH:mm:ssZ')
+        occurrences = @($sorted | ForEach-Object { [ordered]@{ at = $_.ToString('yyyy-MM-ddTHH:mm:ssZ'); level = $Level } }) }
+}
+
+function New-SynDoc {
+    # Quick ('simple') or Full document with 4 disks, $NativeCount of them read natively, and a 7-day history of
+    # application/service failures without restarts. AppCrashes/DotNet/Services drive the stability cases.
+    param([string]$Mode = 'simple', [int]$NativeCount = 4, [int]$AppCrashes = 15, [int]$DotNet = 12, [int]$Services = 7, [int]$Hangs = 1, [int]$Restarts = 0)
+    $fx = Read-FmpJsonFile -Path (Join-Path $root 'tests\fixtures\diag-healthy-full.json')
+    $doc = ConvertTo-FmpSerializable -Value $fx.Data
+    $end = [datetime]::new(2026, 11, 19, 12, 1, 12, [DateTimeKind]::Utc)
+    $doc['run']['mode'] = $Mode
+    $doc['run']['symptom'] = 'general'
+    $doc['run']['id'] = 'fmp-synthetic-quality'
+    $kinds = @('nvme', 'sata', 'hdd', 'sata')
+    $doc['storage']['physicalDisks'] = @(for ($i = 0; $i -lt 4; $i++) { New-SynDisk -N $i -Kind $kinds[$i] -Native ($i -lt $NativeCount) })
+    $doc['storage']['smart'] = [ordered]@{ status = 'access_denied'; checked = 0; wmiChecked = 0; items = @() }
+    $app = @(for ($i = 0; $i -lt $AppCrashes; $i++) { $end.AddHours(-3 - 10 * $i) })
+    $net = @(for ($i = 0; $i -lt [Math]::Min($DotNet, $AppCrashes); $i++) { $app[$i].AddSeconds(-1) })
+    $svc = @(for ($i = 0; $i -lt $Services; $i++) { $end.AddHours(-5 - 20 * $i) })
+    if ($Services -gt 0 -and $AppCrashes -gt 0) { $svc[0] = $app[0].AddSeconds(30) }
+    $appGroups = @()
+    if ($AppCrashes -gt 0) { $appGroups += (New-SynGroup 'Application Error' 1000 $app) }
+    if ($net.Count -gt 0) { $appGroups += (New-SynGroup '.NET Runtime' 1026 $net) }
+    if ($Hangs -gt 0) { $appGroups += (New-SynGroup 'Application Hang' 1002 @(for ($i = 0; $i -lt $Hangs; $i++) { $end.AddHours(-50 - $i) })) }
+    $sysGroups = @()
+    if ($Services -gt 0) { $sysGroups += (New-SynGroup 'Service Control Manager' 7031 $svc) }
+    if ($Restarts -gt 0) { $sysGroups += (New-SynGroup 'Microsoft-Windows-Kernel-Power' 41 @(for ($i = 0; $i -lt $Restarts; $i++) { $end.AddDays(-1 - $i) }) 1) }
+    $doc['events']['logs']['Application'] = [ordered]@{ status = 'ok'; totalEvents = (@($appGroups | ForEach-Object { $_['count'] }) | Measure-Object -Sum).Sum; truncated = $false; groups = $appGroups }
+    $doc['events']['logs']['System'] = [ordered]@{ status = 'ok'; totalEvents = (@($sysGroups | ForEach-Object { $_['count'] }) | Measure-Object -Sum).Sum; truncated = $false; groups = $sysGroups }
+    $doc['performance']['topProcessesByCpu'] = @([ordered]@{ name = 'synthetic-build'; idProcess = 4100; percentProcessorTime = 189 }, [ordered]@{ name = 'System'; idProcess = 4; percentProcessorTime = 28 })
+    $doc['system']['cpu']['logicalProcessors'] = 20
+    if ($Mode -eq 'simple') {
+        $null = $doc.Remove('observation')
+        $doc['modules'] = @(@($doc['modules']) | Where-Object { $_['id'] -ne 'observation' })
+    }
+    else {
+        # HDD (disk 2) with a short latency sample: three active intervals, average above the warning level.
+        $item = [ordered]@{ name = '2 D:'; intervals = 12; activeIntervals = 3
+            readLatencyMs = [ordered]@{ count = 3; avg = 24.0; min = 11; max = 41; p90 = 38 }; writeLatencyMs = [ordered]@{ count = 2; avg = 9.0; min = 8; max = 10; p90 = 10 }
+            avgQueue = [ordered]@{ count = 12; avg = 0.05; min = 0; max = 0.4; p90 = 0.2 }
+            readBytesPerSec = [ordered]@{ count = 12; avg = 52000.0 }; writeBytesPerSec = [ordered]@{ count = 12; avg = 20000.0 } }
+        $doc['observation']['disks']['items'] = @(@($doc['observation']['disks']['items']) + @($item))
+    }
+    return $doc
+}
+
+function Invoke-SynPipeline {
+    # Same order as fixmypc.ps1 after collection: rules -> score -> diagnosis -> text -> sanitize -> HTML.
+    param([System.Collections.IDictionary]$Doc, [string]$Lang = 'pt-BR')
+    $mode = [string]$Doc['run']['mode']
+    $analysis = Invoke-FmpRules -Diagnostic $Doc -RuleConfig $ruleConfig -Mode $mode
+    $score = Get-FmpHealthScore -Analysis $analysis -RuleConfig $ruleConfig -Modules (Get-FmpValue $Doc 'modules')
+    $dx = Get-FmpDiagnosis -Diagnostic $Doc -Analysis $analysis -RuleConfig $ruleConfig -Symptom 'general'
+    $locs = @($locPt, $locEn); if ($Lang -eq 'en') { $locs = @($locEn, $locPt) }
+    Add-FmpDiagnosisText -Diagnosis $dx -Locales $locs -Language $Lang
+    $Doc['run']['language'] = $Lang
+    $Doc['analysis'] = $analysis; $Doc['healthScore'] = $score; $Doc['diagnosis'] = $dx
+    $san = ConvertTo-FmpSanitizedDiagnostic -Diagnostic $Doc
+    if ($Lang -eq 'en') { Set-FmpRenderLocale -Primary $locEn -Fallback $locPt -Language 'en' } else { Set-FmpRenderLocale -Primary $locPt -Fallback $locEn -Language 'pt-BR' }
+    Reset-FmpMissingLocaleKeys
+    $html = Get-FmpHtmlReportText -Diagnostic $san -Synthetic:$true
+    return @{ Dx = $dx; Score = $score; Analysis = $analysis; San = $san; Html = $html; Missing = [string[]](Get-FmpMissingLocaleKeys) }
+}
+function Get-Q { param($Dx, [string]$Id) foreach ($q in @($Dx['questions'])) { if ($q['id'] -eq $Id) { return $q } } return $null }
+function Get-Text { param([string]$Html) return [System.Net.WebUtility]::HtmlDecode(($Html -replace '<[^>]+>', ' ')) -replace '\s+', ' ' }
+
+# =====================================================================
+Start-FmpSuite '1. Pluralizacao compartilhada (PT-BR e EN)'
+Assert-FmpEqual -Name 'indice: singular' -Expected '1 falha' -Actual (Format-FmpTemplate -Template '{0} {0?falha|falhas}' -Values @(1))
+Assert-FmpEqual -Name 'indice: plural' -Expected '15 falhas' -Actual (Format-FmpTemplate -Template '{0} {0?falha|falhas}' -Values @(15))
+Assert-FmpEqual -Name 'indice: zero usa plural' -Expected '0 falhas' -Actual (Format-FmpTemplate -Template '{0} {0?falha|falhas}' -Values @(0))
+Assert-FmpEqual -Name 'forma com placeholder interno' -Expected 'Todos os 4 discos' -Actual (Format-FmpTemplate -Template '{0?O unico disco|Todos os {0} discos}' -Values @(4))
+Assert-FmpEqual -Name 'nomeado: singular e plural independentes' -Expected '1 de 4 dispositivos forneceu' -Actual (Format-FmpNamedTemplate -Template '{a} de {b} {b?dispositivo|dispositivos} {a?forneceu|forneceram}' -Values ([ordered]@{ a = 1; b = 4 }) -Language 'pt-BR')
+Assert-FmpEqual -Name 'numero localizado 1,0 conta como singular' -Expected 'item' -Actual (Format-FmpTemplate -Template '{0?item|itens}' -Values @('1,0'))
+foreach ($pair in @(@('pt-BR', $locPt), @('en', $locEn))) {
+    $bad = @($pair[1].PSObject.Properties | Where-Object { @($_.Value | ForEach-Object { [string]$_ }) -match ('\w\((s|es|is|ns|' + [char]0xF5 + 'es)\)') } | ForEach-Object { $_.Name })
+    Assert-FmpEqual -Name ('nenhum "(s)" restante em ' + $pair[0]) -Expected '' -Actual ($bad -join ',')
+}
+
+# =====================================================================
+Start-FmpSuite '2. SMART 4/4 com fontes complementares indisponiveis'
+$q4 = Invoke-SynPipeline -Doc (New-SynDoc -NativeCount 4)
+$sh = Get-Q $q4.Dx 'storage_health'
+Assert-FmpEqual -Name 'storage_health = no com 4/4 nativos' -Expected 'no' -Actual $sh['answer']
+Assert-FmpTrue -Name 'texto 4/4 sem "(s)" e com plural correto' -Condition ($sh['text'] -match '4 de 4 dispositivos forneceram' -and $sh['text'] -notmatch '\(s\)') -Detail $sh['text']
+$t4 = Get-Text $q4.Html
+Assert-FmpTrue -Name 'resumo nao diz que a leitura falhou em 4 discos' -Condition ($t4 -notmatch 'parcial ou indispon\S+ em 4') -Detail 'storageLimited wording present'
+Assert-FmpTrue -Name 'resumo: todos os 4 discos forneceram dados SMART nativos' -Condition ($t4 -match 'Todos os 4 discos forneceram dados SMART nativos')
+Assert-FmpTrue -Name 'fontes complementares nomeadas separadamente' -Condition ($t4 -match 'fontes complementares do Windows')
+Assert-FmpTrue -Name 'sem mensagem de discos sem metricas quando nao ha nenhum' -Condition ($t4 -notmatch 'discos restantes' -and $t4 -notmatch 'disco restante')
+Assert-FmpTrue -Name 'cartao nativo sem alerta nao diz "condicao fisica sem confirmacao"' -Condition ($t4 -notmatch 'A condi\S+ f\S+ permanece sem confirma' -and $t4 -match 'A leitura nativa do dispositivo n\S+ apontou alertas')
+Assert-FmpTrue -Name 'NVMe sem preditor ATA conta como lido (4/4)' -Condition ((Get-FmpNativeSmartCoverage $q4.San['storage']).read -eq 4)
+Assert-FmpTrue -Name 'contador historico (UDMA CRC=1) aparece com nota de acumulado' -Condition ($t4 -match 'Contadores acumulados')
+Assert-FmpEqual -Name 'nenhuma chave de locale ausente (pt-BR)' -Expected '' -Actual ($q4.Missing -join ',')
+
+Start-FmpSuite '3. SMART parcial 2/4 e indisponivel 0/4'
+$q2 = Invoke-SynPipeline -Doc (New-SynDoc -NativeCount 2)
+$t2 = Get-Text $q2.Html
+Assert-FmpEqual -Name 'storage_health = partial_unknown com 2/4' -Expected 'partial_unknown' -Actual (Get-Q $q2.Dx 'storage_health')['answer']
+Assert-FmpTrue -Name 'mensagem 2/4 diferente de 4/4' -Condition ($t2 -match '2 de 4 discos forneceram dados SMART nativos' -and $t2 -match 'Nos 2 discos restantes')
+$q0 = Invoke-SynPipeline -Doc (New-SynDoc -NativeCount 0)
+$t0 = Get-Text $q0.Html
+Assert-FmpTrue -Name 'mensagem 0/4 explicita a falta de verificacao' -Condition ($t0 -match 'Nenhum disco forneceu dados SMART nativos')
+Assert-FmpTrue -Name '0/4 nao afirma ausencia de alertas' -Condition ($t0 -notmatch 'n\S+ apontaram falha cr')
+$e2 = Invoke-SynPipeline -Doc (New-SynDoc -NativeCount 2) -Lang 'en'
+Assert-FmpTrue -Name 'EN 2/4: remaining disks unverified' -Condition ((Get-Text $e2.Html) -match '2 of 4 disks provided native SMART data' -and (Get-Text $e2.Html) -match 'remaining 2 disks')
+Assert-FmpEqual -Name 'nenhuma chave de locale ausente (en)' -Expected '' -Actual ($e2.Missing -join ',')
+
+# =====================================================================
+Start-FmpSuite '4. Falhas de aplicativos e servicos sem reinicializacoes'
+$ch = Get-Q $q4.Dx 'crash_history'
+Assert-FmpEqual -Name 'resposta partial (falhas de app sem reinicios)' -Expected 'partial' -Actual $ch['answer']
+Assert-FmpTrue -Name 'texto lista apenas sinais registrados (sem "0 telas azuis")' -Condition ($ch['text'] -notmatch '\b0 ' -and $ch['text'] -match '15 falhas de aplicativo' -and $ch['text'] -match '1 travamento de aplicativo' -and $ch['text'] -match '7 falhas de servi') -Detail $ch['text']
+Assert-FmpTrue -Name 'texto informa ausencia de reinicios e telas azuis' -Condition ($ch['text'] -match 'Nenhuma reinicializa\S+ inesperada ou tela azul')
+$sup = @($ch['supporting']) -join ' | '
+Assert-FmpTrue -Name 'ultima ocorrencia por categoria' -Condition ($sup -match 'ltima falha de aplicativo: 2026-11-19 09:01 UTC' -and $sup -match 'ltima falha de servi') -Detail $sup
+Assert-FmpTrue -Name '.NET Runtime pareado como mesmo incidente, sem somar' -Condition ($sup -match '12 das 15 falhas de aplicativo' -and $sup -match 'n\S+o falhas adicionais') -Detail $sup
+Assert-FmpTrue -Name 'proximidade com servico sem afirmar causa' -Condition ($sup -match '1 falha de aplicativo ocorreu a at\S+ 60 s' -and $sup -match 'n\S+o demonstra causa')
+$sanCh = @($q4.San['diagnosis']['questions'] | Where-Object { $_['id'] -eq 'crash_history' })[0]
+Assert-FmpTrue -Name 'sanitizacao nao corta texto nem detalhes (limite 400)' -Condition ($sanCh['text'] -eq $ch['text'] -and (@($sanCh['supporting']) -join '|') -eq (@($ch['supporting']) -join '|') -and $ch['text'].Length -lt 400)
+Assert-FmpTrue -Name 'detalhes aparecem no achado do relatorio' -Condition ($t4 -match 'n\S+o falhas adicionais')
+Assert-FmpEqual -Name 'contagem de falhas de app preserva os 15 registros' -Expected 15 -Actual ([int]$ch['values']['appCrashes'])
+$kf = @($q4.Dx['keyFindings'] | Where-Object { $_['id'] -eq 'crash_history' })[0]
+Assert-FmpTrue -Name 'titulo dinamico: falhas de aplicativos e servicos' -Condition ($kf['title'] -match '^Falhas de aplicativos e servi\S+os registradas$') -Detail $kf['title']
+Assert-FmpTrue -Name 'hipotese nao afirma falha geral do Windows' -Condition ($kf['hypothesis'] -match 'n\S+o indicam falha geral do Windows')
+Assert-FmpTrue -Name 'titulo antigo amplo nao aparece no relatorio' -Condition ($t4 -notmatch 'Rein\S+cios inesperados ou falhas registradas')
+$qr = Invoke-SynPipeline -Doc (New-SynDoc -Restarts 2)
+$kr = @($qr.Dx['keyFindings'] | Where-Object { $_['id'] -eq 'crash_history' })[0]
+Assert-FmpTrue -Name 'com reinicios: titulo de reinicializacoes' -Condition ($kr['title'] -match '^Reinicializa\S+ inesperadas ou telas azuis registradas$') -Detail $kr['title']
+Assert-FmpTrue -Name 'com reinicios: sem frase de ausencia de reinicios' -Condition ((Get-Q $qr.Dx 'crash_history')['text'] -notmatch 'Nenhuma reinicializa')
+$qs1 = Invoke-SynPipeline -Doc (New-SynDoc -AppCrashes 0 -DotNet 0 -Hangs 0 -Services 3)
+Assert-FmpTrue -Name 'falhas de servico recorrentes isoladas, plural correto' -Condition ((Get-Q $qs1.Dx 'crash_history')['text'] -match 'registrou 3 falhas de servi')
+$en4 = Invoke-SynPipeline -Doc (New-SynDoc) -Lang 'en'
+$che = Get-Q $en4.Dx 'crash_history'
+Assert-FmpTrue -Name 'EN: 15 application crashes and 1 application hang' -Condition ($che['text'] -match '15 application crashes' -and $che['text'] -match '1 application hang\b' -and $che['text'] -match '7 service failures') -Detail $che['text']
+
+# =====================================================================
+Start-FmpSuite '5. Pontuacao 100 com cobertura parcial e contagens separadas'
+Assert-FmpTrue -Name 'nota-base 100 com cobertura < 100%' -Condition ($q4.Score['score'] -eq 100 -and $q4.Score['coveragePct'] -lt 100) -Detail ('score=' + $q4.Score['score'] + ' cov=' + $q4.Score['coveragePct'])
+Assert-FmpTrue -Name 'leitura da nota explica falhas historicas fora da nota' -Condition ($t4 -match 'n\S+o acionaram nenhuma regra pontuada')
+Assert-FmpTrue -Name 'leitura da nota: nota alta nao significa computador perfeito' -Condition ($t4 -match 'n\S+o significa computador perfeito')
+Assert-FmpTrue -Name 'cobertura da investigacao mostra perguntas aplicaveis' -Condition ($t4 -match '\(\d+ de \d+ perguntas aplic')
+Assert-FmpTrue -Name 'contagens separadas: nota-base, investigacao, nao coletadas' -Condition ($t4 -match '0 achados na nota-base' -and $t4 -match '1 achado da investiga' -and $q4.Html -match '<span class="n">2</span> verifica\S+ n\S+o coletadas neste modo') -Detail 'count strip'
+Assert-FmpTrue -Name 'quadro de visao geral na abertura' -Condition ($q4.Html.IndexOf('class="glance"') -gt 0 -and $q4.Html.IndexOf('class="glance"') -lt $q4.Html.IndexOf('id="diagnosis"'))
+Assert-FmpTrue -Name 'proxima acao derivada do achado principal' -Condition ($q4.Html -match 'glance-next' -and $t4 -match 'Pr\S+xima a\S+o .{0,40}Monitor de Confiabilidade')
+
+# =====================================================================
+Start-FmpSuite '6. Latencia de HDD com amostra curta (Completa)'
+$f4 = Invoke-SynPipeline -Doc (New-SynDoc -Mode 'full')
+$slow = Get-Q $f4.Dx 'storage_slow'
+Assert-FmpTrue -Name 'sinal no maximo parcial' -Condition ($slow['answer'] -in @('partial', 'unknown', 'no')) -Detail $slow['answer']
+Assert-FmpEqual -Name 'confianca baixa com poucos intervalos ativos' -Expected 'low' -Actual $slow['confidence']
+Assert-FmpTrue -Name 'limitacoes: amostra curta e HDD mecanico' -Condition (@($slow['limitationKeys']) -contains 'diag.lim.latency_small_sample' -and @($slow['limitationKeys']) -contains 'diag.lim.latency_hdd')
+Assert-FmpTrue -Name 'amostra curta de latencia nao vira achado principal' -Condition (@($f4.Dx['keyFindings'] | Where-Object { $_['id'] -eq 'storage_slow' }).Count -eq 0)
+$one = New-SynDoc -Mode 'full'
+$it = @($one['observation']['disks']['items'])[-1]
+$it['readLatencyMs']['count'] = 1; $it['writeLatencyMs']['count'] = 1; $it['activeIntervals'] = 1
+$o1 = Invoke-SynPipeline -Doc $one
+Assert-FmpTrue -Name 'um unico intervalo lento nao vira sinal parcial' -Condition ((Get-Q $o1.Dx 'storage_slow')['answer'] -ne 'partial')
+Assert-FmpTrue -Name 'Completa: modo nao gera "nao coletadas" para disco' -Condition ((Get-Text $f4.Html) -notmatch 'Disco ocupado: n\S+o verificado neste modo')
+
+# =====================================================================
+Start-FmpSuite '7. CPU por nucleo, memoria comprometida e interface WMI'
+Assert-FmpTrue -Name 'CPU por processo explicada em escala por nucleo' -Condition ($t4 -match '100% equivale a um processador l\S+gico, e este PC tem 20' -and $t4 -match '189% corresponde a cerca de 9,[45]%')
+Assert-FmpTrue -Name 'memoria comprometida nao confundida com RAM fisica' -Condition ($t4 -match 'n\S+o equivale \S+ RAM f\S+sica')
+
+# =====================================================================
+Start-FmpSuite '8. Estrutura do achado, recomendacoes e impressao'
+foreach ($label in @('O que encontramos', 'O que isso pode significar', 'O que verificar', 'Por que ainda n')) {
+    Assert-FmpTrue -Name ('achado tem a secao "' + $label + '"') -Condition ($t4 -match [regex]::Escape($label))
+}
+$recIdx = $q4.Html.IndexOf('id="privacy"')
+$recPart = $q4.Html.Substring($recIdx)
+Assert-FmpTrue -Name 'recomendacoes nao repetem o texto da acao do achado' -Condition ($recPart -notmatch 'verifique quais aplicativos falharam ou travaram')
+Assert-FmpTrue -Name 'limitacoes vem logo apos os achados (antes do hardware)' -Condition ($q4.Html.IndexOf('id="limitations"') -lt $q4.Html.IndexOf('id="hardware"') -and $q4.Html.IndexOf('id="limitations"') -gt $q4.Html.IndexOf('id="findings"'))
+Assert-FmpTrue -Name 'tabela de perguntas com duas colunas (nao seis)' -Condition ($q4.Html -match 'class="data stack qtable"><thead><tr><th scope="col">[^<]+</th><th scope="col">[^<]+</th></tr>')
+Assert-FmpEqual -Name 'estado curto (Running) recebe nowrap' -Expected ' class="nw"' -Actual (Get-FmpCellClass -Html 'Running')
+Assert-FmpEqual -Name 'data UTC recebe nowrap' -Expected ' class="nw"' -Actual (Get-FmpCellClass -Html '2026-11-24 16:20 UTC')
+Assert-FmpEqual -Name 'tamanho com unidade recebe nowrap' -Expected ' class="nw"' -Actual (Get-FmpCellClass -Html '2,7 GB')
+Assert-FmpEqual -Name 'nome longo continua quebravel' -Expected '' -Actual (Get-FmpCellClass -Html 'FoxitPhantomPDFUpdateService')
+Assert-FmpEqual -Name 'texto com espacos continua quebravel' -Expected '' -Actual (Get-FmpCellClass -Html 'NT AUTHORITY\LocalService')
+$css = [System.IO.File]::ReadAllText((Join-Path $root 'templates\style.css'))
+Assert-FmpTrue -Name 'CSS: td.nw sem quebra' -Condition ($css -match 'td\.nw\s*\{[^}]*white-space:\s*nowrap')
+Assert-FmpTrue -Name 'CSS impressao: cartoes de disco sem multi-colunas' -Condition ($css -notmatch '\.disk-grid\s*\{[^}]*columns:\s*2')
+Assert-FmpTrue -Name 'CSS impressao: cartao em pares rotulo/valor' -Condition ($css -match '\.disk-card \.kv\s*\{\s*grid-template-columns:\s*34mm')
+Assert-FmpTrue -Name 'HTML sem script extra alem do de impressao' -Condition (([regex]::Matches($q4.Html, '<script')).Count -eq 1)
+Assert-FmpTrue -Name 'HTML sem placeholders nao resolvidos' -Condition ($q4.Html -notmatch '\{[a-zA-Z0-9]+(\?[^}]*)?\}' -and $e2.Html -notmatch '\{[a-zA-Z0-9]+(\?[^}]*)?\}')
+Assert-FmpTrue -Name 'consistencia HTML x JSON: texto da pergunta igual' -Condition ($q4.Html.Contains((Get-FmpEsc $ch['text']).Substring(0, 40)))
+
+# =====================================================================
+if ($RenderDir -ne '') {
+    Set-FmpAllowedWriteRoot $RenderDir
+    New-FmpOutputDirectory $RenderDir
+    foreach ($c in @(@('quick', 'simple'), @('full', 'full'))) {
+        foreach ($lang in @('pt-BR', 'en')) {
+            $r = Invoke-SynPipeline -Doc (New-SynDoc -Mode $c[1]) -Lang $lang
+            Write-FmpUtf8File -Path (Join-Path $RenderDir ($c[0] + '.' + $lang + '.html')) -Text $r.Html
+        }
+    }
+    Write-Host ('Rendered synthetic reports to ' + $RenderDir)
+}
+
+Write-Host ''
+Write-Host ('QualityUpgrade: ' + $script:PassCount + ' passed, ' + $script:FailCount + ' failed')
+foreach ($f in $script:Failures) { Write-Host ('  ' + $f) -ForegroundColor Red }
+if ($script:FailCount -gt 0) { exit 1 }
+exit 0

@@ -1009,7 +1009,7 @@ Assert-FmpEqual -Name 'E2E Simple vs Full coverage identical' -Expected $scSimpl
 $sanFull = ConvertTo-FmpSanitizedDiagnostic -Diagnostic $diagFull -PrivateIdentifiers @('SYNTH-PC', 'SynthUser')
 Set-FmpRenderLocale -Primary $locPt -Fallback $locEn -Language 'pt-BR'
 $htmlFull = Get-FmpHtmlReportText -Diagnostic $sanFull -Synthetic:$true -RedactionCount (Get-FmpRedactionCount)
-Assert-FmpTrue -Name 'E2E HTML renders process PID 4321' -Condition ($htmlFull -match '<td data-label="[^"]*">4321</td>')
+Assert-FmpTrue -Name 'E2E HTML renders process PID 4321' -Condition ($htmlFull -match '<td( class="nw")? data-label="[^"]*">4321</td>')
 Assert-FmpTrue -Name 'E2E HTML renders truncated event count as 5+' -Condition ($htmlFull -match '5\+')
 Assert-FmpTrue -Name 'E2E HTML renders localized gpu_ram_uint32 limitation, never the key (FMP-04)' -Condition ($htmlFull -match 'VRAM acima de 4 GB' -and $htmlFull -notmatch 'gpu_ram_uint32' -and $htmlFull -notmatch 'OrderedDictionary')
 Assert-FmpTrue -Name 'E2E HTML renders Build label cleanly' -Condition ($htmlFull -match 'Compila&#231;&#227;o / build|Compilação / build')

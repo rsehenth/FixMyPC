@@ -116,6 +116,33 @@ function Get-FmpDiagEventStats {
     return [ordered]@{ count = $count; days = $days.Count; last = $last }
 }
 
+function Get-FmpDiagEventTimes {
+    # Individual timestamps of matching events inside the window (only groups that kept per-event times).
+    param([object]$D, [string]$Log, [string]$ProviderPattern, [int[]]$Ids, [object]$Now, [double]$Hours)
+    foreach ($g in @(Get-FmpValue $D ('events.logs.' + $Log + '.groups'))) {
+        if ($null -eq $g) { continue }
+        if ([string](Get-FmpValue $g 'provider') -notmatch $ProviderPattern -or (ConvertTo-FmpNullableInt (Get-FmpValue $g 'eventId')) -notin $Ids) { continue }
+        foreach ($o in @(Get-FmpValue $g 'occurrences')) {
+            $at = Get-FmpParsedDate (Get-FmpValue $o 'at')
+            $age = Get-FmpHoursBetween (Get-FmpValue $o 'at') $Now
+            if ($null -eq $at -or $null -eq $age -or $age -lt 0 -or $age -gt $Hours) { continue }
+            Write-Output $at.ToUniversalTime()
+        }
+    }
+}
+
+function Get-FmpDiagNearCount {
+    # How many of $Times have at least one of $Others within $Seconds (either side). Proximity is not causality.
+    param([object[]]$Times, [object[]]$Others, [double]$Seconds)
+    $n = 0
+    foreach ($t in @($Times)) {
+        foreach ($o in @($Others)) {
+            if ([Math]::Abs(($t - $o).TotalSeconds) -le $Seconds) { $n++; break }
+        }
+    }
+    return $n
+}
+
 # ---------------------------------------------------------------
 # Questions
 # ---------------------------------------------------------------
@@ -225,6 +252,8 @@ function Get-FmpDiagStorageQuestions {
     $latWarn = Get-FmpDiagThreshold $Config 'diskLatencyWarnMs' 20
     $qBusy = Get-FmpDiagThreshold $Config 'diskQueueBusy' 1
     $qPeak = Get-FmpDiagThreshold $Config 'diskQueuePeak' 4
+    # Below this many active intervals a latency reading keeps low confidence (documented in rules.json).
+    $minLatencySample = Get-FmpDiagThreshold $Config 'diskLatencyMinActiveIntervals' 5
     $obs = Get-FmpValue $D 'observation.disks'
     $state = [string](Get-FmpValue $obs 'state')
     $items = @(Get-FmpValue $obs 'items' | Where-Object { (Get-FmpDiagNumber $_ 'intervals') -ge 2 })
@@ -275,7 +304,8 @@ function Get-FmpDiagStorageQuestions {
         }
         $s = 'unknown'
         if (($readCount -ge 2 -and $rAvg -ge $latHigh) -or ($writeCount -ge 2 -and $wAvg -ge $latHigh)) { $s = 'yes' }
-        elseif ($worstAvg -ge $latWarn -or $worstP90 -ge $latHigh) { $s = 'partial' }
+        # A partial signal also needs two intervals with completed operations: one slow interval is not a pattern.
+        elseif (($readCount -ge 2 -or $writeCount -ge 2) -and ($worstAvg -ge $latWarn -or $worstP90 -ge $latHigh)) { $s = 'partial' }
         elseif ($activeCount -ge 2 -and ($readCount -ge 2 -or $writeCount -ge 2)) { $s = 'no' }
         if ($s -eq 'unknown') { $latencyIncomplete = $true }
         if ($null -eq $slowVals -or $rank[$s] -gt $rank[$slow]) {
@@ -285,13 +315,18 @@ function Get-FmpDiagStorageQuestions {
             $slowVals = [ordered]@{ disk = $name; readAvgMs = $rAvg; writeAvgMs = $wAvg; p90Ms = $p90; highMs = $latHigh
                 readIntervals = $readCount; writeIntervals = $writeCount; activeIntervals = $activeCount; mediaKey = $diskType
                 window = (Get-FmpValue $D 'observation.actualSec') }
-            $slowConf = if ($activeCount -ge 2 -and $diskType -ne 'unknown') { 'medium' } else { 'low' }
+            $slowConf = if ($activeCount -ge $minLatencySample -and $diskType -ne 'unknown') { 'medium' } else { 'low' }
         }
+    }
+    $slowLimits = @('diag.lim.latency_no_universal', 'diag.lim.window_only')
+    if ($null -ne $slowVals -and $slow -in @('yes', 'partial')) {
+        if ((Get-FmpDiagNumber $slowVals 'activeIntervals') -lt $minLatencySample) { $slowLimits += 'diag.lim.latency_small_sample' }
+        if ([string]$slowVals['mediaKey'] -eq 'hdd') { $slowLimits += 'diag.lim.latency_hdd' }
     }
     if ($queueIncomplete -and $busy -eq 'no') { $busy = 'unknown' }
     if ($latencyIncomplete -and $slow -eq 'no') { $slow = 'unknown' }
     Write-Output (New-FmpDiagQuestion -Id 'storage_busy' -Area 'storage' -Answer $busy -Confidence 'medium' -Source 'observation.disk' -Window 'observation' -Values $busyVals -Limitations @('diag.lim.busy_not_fault', 'diag.lim.window_only') -Alternatives @('diag.alt.legit_io', 'diag.alt.background_tasks'))
-    Write-Output (New-FmpDiagQuestion -Id 'storage_slow' -Area 'storage' -Answer $slow -Confidence $slowConf -Source 'observation.disk' -Window 'observation' -Values $slowVals -Limitations @('diag.lim.latency_no_universal', 'diag.lim.window_only') -Alternatives @('diag.alt.heavy_io', 'diag.alt.virtual_disk'))
+    Write-Output (New-FmpDiagQuestion -Id 'storage_slow' -Area 'storage' -Answer $slow -Confidence $slowConf -Source 'observation.disk' -Window 'observation' -Values $slowVals -Limitations $slowLimits -Alternatives @('diag.alt.heavy_io', 'diag.alt.virtual_disk'))
 }
 
 function Get-FmpDiagStorageHistoryQuestions {
@@ -318,20 +353,10 @@ function Get-FmpDiagStorageHistoryQuestions {
     # legacy WMI/ATA boolean predictor is tracked separately, so a valid
     # NVMe health log stands on its own: the absence of an ATA predictor
     # on NVMe does not invalidate the health indicators that were read.
-    $nativeTotal = 0
-    $nativeRead = 0
-    $nativeNvme = 0
-    foreach ($disk in @(Get-FmpValue $D 'storage.physicalDisks')) {
-        if ($null -eq $disk) { continue }
-        $nativeTotal++
-        $sn = Get-FmpValue $disk 'smartNative'
-        if ($null -eq $sn) { continue }
-        if ((Get-FmpValue $sn 'identity') -notin @('verified', 'device-number')) { continue }
-        if ((Get-FmpValue $sn 'state') -notin @('ok', 'partial')) { continue }
-        if ((Get-FmpEntries (Get-FmpValue $sn 'metrics')).Count -eq 0) { continue }
-        $nativeRead++
-        if ([string](Get-FmpValue $disk 'busType') -eq 'NVMe') { $nativeNvme++ }
-    }
+    $nativeCov = Get-FmpNativeSmartCoverage (Get-FmpValue $D 'storage')
+    $nativeTotal = $nativeCov.total
+    $nativeRead = $nativeCov.read
+    $nativeNvme = $nativeCov.nvme
     $predicted = $false
     $predictionReported = $false
     foreach ($item in @(Get-FmpValue $D 'storage.smart.items')) {
@@ -451,6 +476,13 @@ function Get-FmpDiagCrashQuestion {
     $sv = Get-FmpDiagEventStats $D 'System' '^Service Control Manager$' @(7031, 7034) $now $h
     $ac = Get-FmpDiagEventStats $D 'Application' '^Application Error$' @(1000) $now $h
     $ah = Get-FmpDiagEventStats $D 'Application' '^Application Hang$' @(1002) $now $h
+    # Records that usually describe one incident from two sources: an unhandled .NET exception writes
+    # .NET Runtime 1026 and Application Error 1000 within seconds. Pairing is reported, never subtracted.
+    $acTimes = @(Get-FmpDiagEventTimes $D 'Application' '^Application Error$' @(1000) $now $h)
+    $netTimes = @(Get-FmpDiagEventTimes $D 'Application' '^\.NET Runtime$' @(1026) $now $h)
+    $svTimes = @(Get-FmpDiagEventTimes $D 'System' '^Service Control Manager$' @(7031, 7034) $now $h)
+    $netPaired = Get-FmpDiagNearCount $acTimes $netTimes 5
+    $nearService = Get-FmpDiagNearCount $acTimes $svTimes 60
     $appState = [string](Get-FmpValue $D 'events.logs.Application.status')
     $partialLogs = $appState -notin @('ok', 'empty') -or (Get-FmpValue $D 'events.logs.System.truncated') -eq $true -or (Get-FmpValue $D 'events.logs.Application.truncated') -eq $true
     $restarts = [Math]::Max($kp.count, $ul.count)
@@ -472,6 +504,8 @@ function Get-FmpDiagCrashQuestion {
         appHangs = $(if ($appState -in @('ok', 'empty')) { $ah.count })
         withBugcheck = $withBug; withPowerButton = $withBtn
         lastRestart = $(if ($null -ne $last) { $last.ToUniversalTime().ToString('yyyy-MM-dd HH:mm') + ' UTC' } else { '' })
+        lastAppCrash = (Format-FmpDiagUtc $ac.last); lastAppHang = (Format-FmpDiagUtc $ah.last); lastServiceCrash = (Format-FmpDiagUtc $sv.last)
+        appCrashesTimed = $acTimes.Count; dotnetPaired = $netPaired; nearServiceCrash = $nearService
     }
     $conf = 'high'
     if ($partialLogs) { $conf = 'medium' }
@@ -910,6 +944,8 @@ function Get-FmpDiagnosis {
         if (-not $ansRank.ContainsKey([string]$q.answer)) { continue }
         # Low-relevance partial signals stay in the details: they are not what the person asked about.
         if ($q.relevance -eq 'low' -and $q.answer -eq 'partial') { continue }
+        # A partial latency signal from a short sample stays in the details: too few intervals to lead the report.
+        if ($q.id -eq 'storage_slow' -and $q.answer -eq 'partial' -and @($q.limitationKeys) -contains 'diag.lim.latency_small_sample') { continue }
         if ($q.id -eq 'storage_health' -and @($candidates | Where-Object { $_.kind -eq 'rule' }).Count -gt 0) { continue }
         # Detail of another finding: the mapped disk qualifies storage signals, and the timeout question replaces the raw count.
         if ($q.id -eq 'storage_device') { continue }
@@ -1011,6 +1047,7 @@ function Format-FmpNamedTemplate {
         if ($null -eq $v) { $txt = '-' }
         elseif ($v -is [double] -or $v -is [int] -or $v -is [long] -or $v -is [decimal]) { $txt = Format-FmpNumber -Value $v -Decimals 1 -Language $Language }
         else { $txt = [string]$v }
+        $out = [string](Resolve-FmpPluralToken -Text $out -Name ([string]$e.Key) -Value $v)
         $out = $out.Replace('{' + $e.Key + '}', $txt)
     }
     return $out
@@ -1023,14 +1060,60 @@ function Get-FmpDiagText {
     return $t
 }
 
+function Get-FmpDiagCrashKind {
+    # What the stability records actually contain: system restarts/blue screens, hardware errors only, or application/service failures only.
+    param([object]$Values)
+    if ((Get-FmpDiagNumber $Values 'restarts') -gt 0 -or (Get-FmpDiagNumber $Values 'bugchecks') -gt 0) { return 'restarts' }
+    if ((Get-FmpDiagNumber $Values 'whea') -gt 0) { return 'hardware' }
+    return 'apps'
+}
+
+function Get-FmpDiagCrashText {
+    # Lists only the signals that were recorded (no "0 blue screens"), each with correct singular/plural,
+    # then the latest occurrence per kind and the records that coincide in time (context, not cause).
+    param([object]$Values, [object[]]$Locales, [string]$Language)
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($k in @('restarts', 'bugchecks', 'whea', 'appCrashes', 'appHangs', 'serviceCrashes')) {
+        $n = Get-FmpDiagNumber $Values $k
+        if ($n -gt 0) { $parts.Add((Get-FmpDiagText $Locales ('diag.crash.part.' + $k) ([ordered]@{ n = [int]$n }) $Language)) }
+    }
+    $list = ''
+    if ($parts.Count -eq 1) { $list = $parts[0] }
+    elseif ($parts.Count -gt 1) { $list = (($parts | Select-Object -First ($parts.Count - 1)) -join ', ') + (Get-FmpDiagText $Locales 'diag.crash.and' $null $Language) + $parts[$parts.Count - 1] }
+    $text = Get-FmpDiagText $Locales 'diag.crash.recorded' ([ordered]@{ windowDays = $Values['windowDays']; list = $list }) $Language
+    if ((Get-FmpDiagCrashKind $Values) -ne 'restarts') { $text += ' ' + (Get-FmpDiagText $Locales 'diag.crash.noRestarts' $null $Language) }
+    # Details are separate items: each stays well under the sanitizer's per-string cap, so none is cut off.
+    $details = New-Object System.Collections.Generic.List[string]
+    $lasts = New-Object System.Collections.Generic.List[string]
+    foreach ($p in @(@('lastAppCrash', 'diag.crash.lastAppCrash'), @('lastAppHang', 'diag.crash.lastAppHang'), @('lastServiceCrash', 'diag.crash.lastServiceCrash'), @('lastRestart', 'diag.crash.lastRestart'))) {
+        $v = [string](Get-FmpValue $Values $p[0])
+        if ($v -ne '') { $lasts.Add((Get-FmpDiagText $Locales $p[1] ([ordered]@{ at = $v }) $Language)) }
+    }
+    if ($lasts.Count -gt 0) { $details.Add(($lasts.ToArray() -join ' ')) }
+    $timed = Get-FmpDiagNumber $Values 'appCrashesTimed'
+    if ((Get-FmpDiagNumber $Values 'dotnetPaired') -gt 0) {
+        $details.Add((Get-FmpDiagText $Locales 'diag.crash.dotnetPaired' ([ordered]@{ n = [int](Get-FmpDiagNumber $Values 'dotnetPaired'); timed = [int]$timed }) $Language))
+    }
+    if ((Get-FmpDiagNumber $Values 'nearServiceCrash') -gt 0) {
+        $details.Add((Get-FmpDiagText $Locales 'diag.crash.nearService' ([ordered]@{ n = [int](Get-FmpDiagNumber $Values 'nearServiceCrash'); timed = [int]$timed }) $Language))
+    }
+    return @{ text = $text; details = $details.ToArray() }
+}
+
 function Add-FmpDiagQuestionText {
     param([Parameter(Mandatory)][System.Collections.IDictionary]$Question, [object[]]$Locales, [string]$Language)
     $ans = [string]$Question['answer']
+    $crashDetails = @()
     if ($null -ne $Question['values'] -and $Question['values'].Contains('mediaKey')) {
         $Question['values']['media'] = Get-FmpDiagText $Locales ('report.storage.type.' + $Question['values']['mediaKey']) $null $Language
     }
     if ($Question['id'] -eq 'ports_current' -and $Question['window'] -eq 'snapshot') {
         $Question['text'] = Get-FmpDiagText $Locales 'diag.q.ports_current.measured' $Question['values'] $Language
+    }
+    elseif ($Question['id'] -eq 'crash_history' -and $ans -in @('yes', 'partial')) {
+        $crash = Get-FmpDiagCrashText -Values $Question['values'] -Locales $Locales -Language $Language
+        $Question['text'] = $crash.text
+        $crashDetails = @($crash.details)
     }
     elseif ($Question['id'] -eq 'storage_health' -and $ans -eq 'no' -and (ConvertTo-FmpNullableInt (Get-FmpValue $Question['values'] 'native')) -gt 0) {
         $Question['text'] = Get-FmpDiagText $Locales 'diag.q.storage_health.noNative' $Question['values'] $Language
@@ -1049,6 +1132,7 @@ function Add-FmpDiagQuestionText {
         $Question['supporting'] = @(@($Question['supportItems']) | ForEach-Object { Get-FmpDiagText $Locales $_['key'] $_['values'] $Language })
         $null = $Question.Remove('supportItems')
     }
+    if ($crashDetails.Count -gt 0) { $Question['supporting'] = @($crashDetails + @($Question['supporting'] | Where-Object { $null -ne $_ })) }
 }
 
 function Add-FmpDiagFindingText {
@@ -1078,6 +1162,12 @@ function Add-FmpDiagFindingText {
         $Finding['whatToDo'] = $actions.ToArray() -join ' '
     }
     $Finding['hypothesis'] = Get-FmpDiagText $Locales ('diag.f.' + $id + '.hypothesis') $vals $Language
+    if ($id -eq 'crash_history') {
+        # The title and hypothesis follow what was recorded: application failures are not a Windows-wide failure.
+        $crashKind = Get-FmpDiagCrashKind $vals
+        $Finding['title'] = Get-FmpDiagText $Locales ('diag.q.crash_history.title.' + $crashKind) $null $Language
+        $Finding['hypothesis'] = Get-FmpDiagText $Locales ('diag.f.crash_history.hypothesis.' + $crashKind) $vals $Language
+    }
     $Finding['supporting'] = @(Get-FmpValue $Question 'supporting' | Where-Object { $null -ne $_ })
     $Finding['source'] = Get-FmpValue $Question 'source'
     $Finding['window'] = Get-FmpValue $Question 'window'

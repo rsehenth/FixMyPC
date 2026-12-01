@@ -543,9 +543,22 @@ function Format-FmpTemplate {
     if ([string]::IsNullOrEmpty($Template)) { return $Template }
     $out = $Template
     for ($i = 0; $i -lt $Values.Count; $i++) {
+        $out = [string](Resolve-FmpPluralToken -Text $out -Name ([string]$i) -Value $Values[$i])
         $out = $out.Replace('{' + $i + '}', [string]$Values[$i])
     }
     return $out
+}
+
+function Resolve-FmpPluralToken {
+    # Locale plural selector: "{n?falha|falhas}" picks the first form when n is exactly 1, the second otherwise
+    # (PT-BR and English both say "0 falhas" / "0 failures"). Values may be localized text ("1,5"); non-numbers pick the plural.
+    param([string]$Text, [string]$Name, [object]$Value)
+    if ([string]::IsNullOrEmpty($Text)) { return $Text }
+    $n = ConvertTo-FmpNullableDouble ([string]$Value -replace ',', '.')
+    # Forms may hold plain placeholders ("{0}"), filled after the form is chosen.
+    $pattern = '\{' + [regex]::Escape($Name) + '\?((?:[^|{}]|\{[^{}?|]*\})*)\|((?:[^{}]|\{[^{}?|]*\})*)\}'
+    $form = if ($n -eq 1) { '$1' } else { '$2' }
+    return [regex]::Replace($Text, $pattern, $form)
 }
 
 # ---------------------------------------------------------------
@@ -603,4 +616,39 @@ function ConvertTo-FmpHtmlAttr {
     param([object]$Value)
     if ($null -eq $Value) { return '' }
     return [System.Net.WebUtility]::HtmlEncode([string]$Value)
+}
+
+# ---------------------------------------------------------------
+# Native SMART coverage, shared by the diagnosis and the report so both
+# count the same thing. A disk counts as read only when the consultative
+# native query returned metrics and the descriptor identity was not
+# contradicted. Windows Storage counters, the CIM association and the
+# WMI/ATA predictor are complementary sources and never change this count.
+# ---------------------------------------------------------------
+function Test-FmpNativeSmartRead {
+    param([object]$Disk)
+    $sn = Get-FmpValue $Disk 'smartNative'
+    if ($null -eq $sn) { return $false }
+    if ((Get-FmpValue $sn 'identity') -notin @('verified', 'device-number')) { return $false }
+    if ((Get-FmpValue $sn 'state') -notin @('ok', 'partial')) { return $false }
+    return ((Get-FmpEntries (Get-FmpValue $sn 'metrics')).Count -gt 0)
+}
+
+function Get-FmpNativeSmartCoverage {
+    param([object]$Storage)
+    $c = [ordered]@{ total = 0; attempted = 0; read = 0; nvme = 0; verified = 0; attention = $false; complementaryGaps = 0 }
+    foreach ($disk in @(Get-FmpValue $Storage 'physicalDisks')) {
+        if ($null -eq $disk) { continue }
+        $c.total++
+        if ($null -ne (Get-FmpValue $disk 'smartNative')) { $c.attempted++ }
+        if ((Get-FmpValue $disk 'smartNative.identity') -eq 'verified') { $c.verified++ }
+        foreach ($src in @('counters', 'association', 'prediction')) {
+            if ([string](Get-FmpValue $disk ('reliability.sources.' + $src)) -notin @('', 'ok', 'not_collected', 'not_attempted')) { $c.complementaryGaps++; break }
+        }
+        if (-not (Test-FmpNativeSmartRead $disk)) { continue }
+        $c.read++
+        if ([string](Get-FmpValue $disk 'busType') -eq 'NVMe') { $c.nvme++ }
+        if ((Get-FmpValue $disk 'reliability.predictFailure') -eq $true -or [string](Get-FmpValue $disk 'smartNative.attention') -in @('warning', 'critical')) { $c.attention = $true }
+    }
+    return $c
 }

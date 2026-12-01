@@ -1,5 +1,53 @@
 # Changelog
 
+## Unreleased - quality upgrade (proposed for 0.2.3-preview)
+
+Fixes proven by the 0.2.2-preview Quick and Full physical audits. No collector,
+query, native SMART reader, score weight or penalty changed; no new data is
+collected. The JSON stays compatible: fields were only added.
+
+### Fixed
+- The summary said "reliability reading partial or unavailable on 4 disks" when all
+  four native SMART reads had worked: it counted the Windows Storage counters
+  (access denied), not the native reads. Native coverage is now one shared count
+  (`Get-FmpNativeSmartCoverage`, used by the diagnosis and the report) with
+  distinct wording for all/some/none, and complementary Windows sources are named
+  separately. A disk card with a clean native read no longer says "physical
+  condition unconfirmed".
+- "(s)" plurals in PT-BR and English: locale templates now select the form with a
+  `{n?one|other}` token (`Resolve-FmpPluralToken`), in both indexed and named templates.
+- The stability finding was titled "unexpected restarts or failures" with zero
+  restarts and listed "0 blue screens". Title and hypothesis now follow what was
+  recorded (restarts/blue screens, hardware errors, or application and service
+  failures only); only non-zero signals are listed; the latest occurrence per kind,
+  .NET Runtime 1026 records paired with Application Error 1000 (same incident, not
+  extra failures) and app crashes within 60 s of a service failure are reported as
+  supporting evidence without asserting causality. Details are separate items so
+  the 400-character sanitizer cap never cuts the text.
+- A storage latency "partial" signal now needs two intervals with completed
+  operations; under `diskLatencyMinActiveIntervals` (5, rules.json) confidence is
+  low, the short-sample and HDD limitations are attached, and the signal stays out
+  of the key findings.
+- Print: disk cards no longer fill one narrow column per page (full width, two
+  label/value pairs per row); the six-column question table became two columns;
+  short atoms (states such as "Running", ids, dates, sizes) no longer split.
+- Phone width: stacked question rows keep the label above the content.
+
+### Changed
+- First page: an overview with score, coverage, confidence, findings (base score
+  vs investigation), SMART coverage and the next step.
+- The score card adds a data-derived reading: scored checks left out, findings
+  outside the base score, history that did not trigger a scored rule, and that a
+  high score is not a flawless computer. Separate counts for base-score findings,
+  investigation findings, inconclusive questions and checks skipped by the mode.
+  Investigation coverage states "n of m applicable questions".
+- Key findings follow "what we found / what it may mean / what to check / why we
+  cannot conclude yet". Recommendations point to the findings instead of repeating
+  their actions. Limitations moved right after the findings.
+- Per-process CPU explains the per-core scale with this PC's logical processors;
+  committed memory is distinguished from physical RAM; the WMI disk interface
+  column is labelled as such (NVMe may read as SCSI).
+
 ## 0.2.2-preview - candidate (unreleased)
 
 Fixes proven by the 2026-11-30 full physical audit (four disks, native SMART

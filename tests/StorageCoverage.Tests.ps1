@@ -61,7 +61,7 @@ foreach ($case in @(@(3,1,'access_denied'), @(4,3,'access_denied'), @(4,4,'acces
             $msg = Get-FmpLocalizedLimitation -Key ('limit.' + $lim[0].key) -Canonical $lim[0].detail -Vals $lim[0].values
             Assert-FmpTrue -Name ("$lang localized coverage $($case[1])/$($case[0])") -Condition ($msg -match ("$($case[1]).{1,8}$($case[0])") -and $msg -match 'WMI/CIM' -and $msg -notmatch '\{\d+\}') -Detail $msg
             $summary = Get-FmpSmartNativeSummaryHtml -D @{ storage=$data }
-            Assert-FmpTrue -Name ("$lang HTML summary matches native coverage") -Condition (($case[1] -eq 0 -and $summary -eq '') -or ($case[1] -gt 0 -and $summary -match 'SMART'))
+            Assert-FmpTrue -Name ("$lang HTML summary matches native coverage") -Condition (($case[1] -eq 0 -and $summary -match '(Nenhum disco|No disk) ') -or ($case[1] -gt 0 -and $summary -match 'SMART' -and $summary -notmatch '(Nenhum disco|No disk) '))
             $storageHtml = [System.Net.WebUtility]::HtmlDecode((Get-FmpStorageSectionHtml -D @{ storage=$data }))
             Assert-FmpTrue -Name ("$lang storage section does not claim all SMART unavailable") -Condition ($storageHtml -notmatch 'SMART unavailable:' -and ($case[2] -eq 'ok' -or $storageHtml -match 'WMI'))
         }
