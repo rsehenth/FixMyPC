@@ -202,6 +202,7 @@ function Get-FmpDiagMemoryQuestion {
     $lowPct = Get-FmpDiagThreshold $Config 'memLowAvailablePct' 10
     $lowMB = Get-FmpDiagThreshold $Config 'memLowAvailableMB' 1024
     $pagingHigh = Get-FmpDiagThreshold $Config 'pagesInputHighPerSec' 100
+    $sustainedShare = Get-FmpDiagThreshold $Config 'memSustainedShare' 0.5
     $commitHigh = Get-FmpDiagThreshold $Config 'commitHighPct' 90
     $alts = @('diag.alt.many_apps', 'diag.alt.short_window_leak')
     if ($null -ne $obs -and [string](Get-FmpValue $obs 'state') -eq 'pass' -and (Get-FmpDiagNumber $obs 'availableMB.count') -ge 2) {
@@ -213,20 +214,65 @@ function Get-FmpDiagMemoryQuestion {
         $pagesAvg = Get-FmpDiagNumber $obs 'pagesInputPerSec.avg'
         $pagesP90 = Get-FmpDiagNumber $obs 'pagesInputPerSec.p90'
         $commitMax = Get-FmpDiagNumber $obs 'commitPct.max'
-        $lowAvail = ($null -ne $availAvg -and $availAvg -lt $lowMB -and ($null -eq $availPct -or $availPct -lt $lowPct))
-        $paging = ($null -ne $pagesAvg -and $pagesAvg -ge $pagingHigh)
+        $pagesMax = Get-FmpDiagNumber $obs 'pagesInputPerSec.max'
         $commit = ($null -ne $commitMax -and $commitMax -ge $commitHigh)
+        $lowLimit = $lowMB
+        if ($null -ne $total -and $total -gt 0) { $lowLimit = [Math]::Min($lowLimit, $total / 1MB * $lowPct / 100) }
+        $lowObserved = ($null -ne $availAvg -and $availAvg -lt $lowLimit) -or ($null -ne $availMin -and $availMin -lt $lowLimit)
+        $rows = @(Get-FmpValue $obs 'series')
+        $interval = Get-FmpDiagNumber $D 'observation.intervalSec'
+        $window = Get-FmpDiagNumber $D 'observation.actualSec'
+        $intervalCount = [Math]::Max([double]$rows.Count, (Get-FmpDiagNumber $obs 'availableMB.count'))
+        $intervalCount = [Math]::Max($intervalCount, [double](Get-FmpDiagNumber $D 'observation.intervals'))
+        $sustainedPaging = $false
+        $sustainedCommit = $false
+        if ($lowObserved -and $interval -gt 0 -and $window -ge (2 * $interval)) {
+            # Corroboration must occur in the same intervals as low RAM. Require a repeat
+            # in adjacent intervals and a share of the full window, including gaps.
+            $pageHits = 0; $commitHits = 0
+            $pageRun = 0; $commitRun = 0
+            $pageRepeated = $false; $commitRepeated = $false
+            foreach ($row in $rows) {
+                $available = Get-FmpDiagNumber $row 'availableMB'
+                $low = $null -ne $available -and $available -lt $lowLimit
+                if ($low -and $null -ne $pagesAvg -and (Get-FmpDiagNumber $row 'pagesInputPerSec') -ge $pagingHigh) {
+                    $pageHits++; $pageRun++
+                    if ($pageRun -ge 2) { $pageRepeated = $true }
+                }
+                else { $pageRun = 0 }
+                if ($low -and $commit -and (Get-FmpDiagNumber $row 'commitPct') -ge $commitHigh) {
+                    $commitHits++; $commitRun++
+                    if ($commitRun -ge 2) { $commitRepeated = $true }
+                }
+                else { $commitRun = 0 }
+            }
+            $sustainedPaging = $pageRepeated -and $pageHits -ge ($intervalCount * $sustainedShare)
+            $sustainedCommit = $commitRepeated -and $commitHits -ge ($intervalCount * $sustainedShare)
+        }
+        $incomplete = $null -eq $availAvg -or $null -eq $availMin -or $null -eq $pagesAvg -or $null -eq $commitMax -or
+            (Get-FmpDiagNumber $obs 'availableMB.count') -lt $intervalCount -or
+            (Get-FmpDiagNumber $obs 'pagesInputPerSec.count') -lt $intervalCount -or
+            (Get-FmpDiagNumber $obs 'commitPct.count') -lt $intervalCount
         $answer = 'no'
-        if ($lowAvail -and ($paging -or $commit)) { $answer = 'yes' }
-        elseif ($lowAvail -or $paging -or $commit) { $answer = 'partial' }
-        elseif ($null -eq $pagesAvg -or $null -eq $commitMax) { $answer = 'unknown' }
+        if ($sustainedPaging -or $sustainedCommit) { $answer = 'yes' }
+        elseif ($lowObserved -or $commit) { $answer = 'partial' }
+        elseif ($incomplete) { $answer = 'unknown' }
         # Committed memory when collected; 2.0 documents only have the private working set.
         $top = @(Get-FmpValue $D 'observation.processes.topCommit' | Where-Object { $null -ne $_ } | Select-Object -First 3 | ForEach-Object { ([string](Get-FmpValue $_ 'name')) + ' (' + (Get-FmpValue $_ 'commitPrivateMB') + ' MB)' }) -join ', '
         if ($top -eq '') { $top = @(Get-FmpValue $D 'observation.processes.topMemory' | Select-Object -First 3 | ForEach-Object { ([string](Get-FmpValue $_ 'name')) + ' (' + (Get-FmpValue $_ 'privateMB') + ' MB)' }) -join ', ' }
-        $vals = [ordered]@{ availAvgMB = $availAvg; availMinMB = $availMin; availPct = $availPct; pagesAvg = $pagesAvg; pagesP90 = $pagesP90; commitMax = $commitMax; window = (Get-FmpValue $D 'observation.actualSec'); processes = $top }
+        $vals = [ordered]@{ availAvgMB = $availAvg; availMinMB = $availMin; availPct = $availPct
+            pagesAvg = $pagesAvg; pagesP90 = $pagesP90; pagesMax = $pagesMax; commitMax = $commitMax
+            sustainedPaging = $sustainedPaging; sustainedCommit = $sustainedCommit; window = $window; processes = $top }
+        $limits = @('diag.lim.standby_is_available', 'diag.lim.window_only')
+        if ($incomplete) { $limits += 'diag.lim.memory_counters_incomplete' }
         $conf = 'high'
-        if ((Get-FmpDiagNumber $obs 'availableMB.count') -lt 6) { $conf = 'medium' }
-        return New-FmpDiagQuestion -Id 'memory_pressure' -Area 'memory' -Answer $answer -Confidence $conf -Source 'observation.memory' -Window 'observation' -Values $vals -Limitations @('diag.lim.standby_is_available', 'diag.lim.window_only') -Alternatives $alts
+        if ($answer -eq 'unknown') { $conf = 'low' }
+        elseif ($incomplete -or (Get-FmpDiagNumber $obs 'availableMB.count') -lt 6) { $conf = 'medium' }
+        $pageActivity = $pagesMax -ge $pagingHigh -or $pagesAvg -ge $pagingHigh
+        if ($pageActivity -and $answer -ne 'yes') { $vals['pageActivity'] = $true }
+        $q = New-FmpDiagQuestion -Id 'memory_pressure' -Area 'memory' -Answer $answer -Confidence $conf -Source 'observation.memory' -Window 'observation' -Values $vals -Limitations $limits -Alternatives $alts
+        if ($pageActivity -and $answer -eq 'yes') { Add-FmpDiagSupport -Question $q -Key 'diag.q.memory_pressure.page_activity' -Values $vals }
+        return $q
     }
     if ($null -ne $obs) {
         $st = [string](Get-FmpValue $obs 'state')
@@ -239,10 +285,15 @@ function Get-FmpDiagMemoryQuestion {
     if ($null -eq $pct -and $null -eq $cp) {
         return New-FmpDiagQuestion -Id 'memory_pressure' -Area 'memory' -Answer 'unknown' -Confidence 'low' -Source 'observation.memory' -Window 'none' -Values ([ordered]@{})
     }
+    $limits = @('diag.lim.snapshot_only')
     $ansS = 'no'
+    if ($null -eq $pct -or $null -eq $cp) {
+        $ansS = 'unknown'
+        $limits += 'diag.lim.memory_counters_incomplete'
+    }
     if (($null -ne $pct -and $pct -lt $lowPct) -or ($null -ne $cp -and $cp -ge $commitHigh)) { $ansS = 'partial' }
     $availMB = Get-FmpDiagNumber $mem 'availableMB'
-    return New-FmpDiagQuestion -Id 'memory_pressure' -Area 'memory' -Answer $ansS -Confidence 'low' -Source 'performance.memory' -Window 'snapshot' -Values ([ordered]@{ availAvgMB = $availMB; availMinMB = $availMB; availPct = $pct; pagesAvg = $null; pagesP90 = $null; commitMax = $cp; window = 0; processes = '' }) -Limitations @('diag.lim.snapshot_only') -Alternatives $alts
+    return New-FmpDiagQuestion -Id 'memory_pressure' -Area 'memory' -Answer $ansS -Confidence 'low' -Source 'performance.memory' -Window 'snapshot' -Values ([ordered]@{ availAvgMB = $availMB; availMinMB = $availMB; availPct = $pct; pagesAvg = $null; pagesP90 = $null; commitMax = $cp; window = 0; processes = '' }) -Limitations $limits -Alternatives $alts
 }
 
 function Get-FmpDiagStorageQuestions {
@@ -290,8 +341,8 @@ function Get-FmpDiagStorageQuestions {
         $wAvg = Get-FmpDiagNumber $it 'writeLatencyMs.avg'
         $rP90 = Get-FmpDiagNumber $it 'readLatencyMs.p90'
         $wP90 = Get-FmpDiagNumber $it 'writeLatencyMs.p90'
-        $worstAvg = [Math]::Max([double]$(if ($null -ne $rAvg) { $rAvg } else { 0 }), [double]$(if ($null -ne $wAvg) { $wAvg } else { 0 }))
-        $worstP90 = [Math]::Max([double]$(if ($null -ne $rP90) { $rP90 } else { 0 }), [double]$(if ($null -ne $wP90) { $wP90 } else { 0 }))
+        $rMax = Get-FmpDiagNumber $it 'readLatencyMs.max'
+        $wMax = Get-FmpDiagNumber $it 'writeLatencyMs.max'
         $readCount = Get-FmpDiagNumber $it 'readLatencyMs.count'
         $writeCount = Get-FmpDiagNumber $it 'writeLatencyMs.count'
         $activeCount = Get-FmpDiagNumber $it 'activeIntervals'
@@ -302,35 +353,69 @@ function Get-FmpDiagStorageQuestions {
             $mapped = @(Get-FmpValue $D 'storage.physicalDisks' | Where-Object { $null -ne $number -and (Get-FmpDiagNumber $_ 'osDiskNumber') -eq $number })
             if ($mapped.Count -eq 1) { $diskType = [string](Get-FmpValue $mapped[0] 'diskType' -Default 'unknown') }
         }
+        # Classify reads and writes independently: one slow interval cannot borrow
+        # sample count or confidence from the other direction.
         $s = 'unknown'
-        if (($readCount -ge 2 -and $rAvg -ge $latHigh) -or ($writeCount -ge 2 -and $wAvg -ge $latHigh)) { $s = 'yes' }
-        # A partial signal also needs two intervals with completed operations: one slow interval is not a pattern.
-        elseif (($readCount -ge 2 -or $writeCount -ge 2) -and ($worstAvg -ge $latWarn -or $worstP90 -ge $latHigh)) { $s = 'partial' }
-        elseif ($activeCount -ge 2 -and ($readCount -ge 2 -or $writeCount -ge 2)) { $s = 'no' }
-        # A disk with no completed operation in the window is idle: nothing to measure, not an incomplete measurement.
-        $idleDisk = ($s -eq 'unknown' -and -not ($activeCount -gt 0) -and -not ($readCount -gt 0) -and -not ($writeCount -gt 0))
+        $signalCount = 0
+        $avgWithoutPeak = @{ read = $null; write = $null }
+        foreach ($entry in @(@('read', $rAvg, $rP90, $rMax, $readCount), @('write', $wAvg, $wP90, $wMax, $writeCount))) {
+            $direction, $avg, $p90, $max, $count = $entry
+            if ($count -lt 2 -or $null -eq $avg) { continue }
+            # The collector averages interval means with equal weight. Recheck a high mean
+            # without its largest interval to see whether the signal survives that peak.
+            if ($count -ge 3 -and $null -ne $max -and $max -ge $avg -and $max -le ($avg * $count)) {
+                $avgWithoutPeak[$direction] = [Math]::Round(($avg * $count - $max) / ($count - 1), 2)
+            }
+            $signal = 'no'
+            if ($avg -ge $latHigh -and $avgWithoutPeak[$direction] -ge $latHigh) { $signal = 'yes' }
+            elseif ($avg -ge $latWarn -or $p90 -ge $latHigh) { $signal = 'partial' }
+            if ($rank[$signal] -gt $rank[$s]) { $s = $signal; $signalCount = $count }
+            elseif ($signal -eq $s) { $signalCount = [Math]::Max($signalCount, $count) }
+        }
+        if ($s -eq 'no' -and (($readCount -eq 1 -and $rAvg -ge $latWarn) -or ($writeCount -eq 1 -and $wAvg -ge $latWarn))) {
+            $s = 'unknown'
+        }
+        # Zero latency samples alone cannot establish idleness. Check the separately collected
+        # queue and byte rates so a disk with missing timers and activity remains inconclusive.
+        $idleDisk = ($s -eq 'unknown' -and $activeCount -eq 0 -and $readCount -eq 0 -and $writeCount -eq 0 -and
+            $qMax -eq 0 -and $readBytes -eq 0 -and $writeBytes -eq 0)
         if ($idleDisk) { $idleDisks++ }
         elseif ($s -eq 'unknown') { $latencyIncomplete = $true }
         if ($null -eq $slowVals -or $rank[$s] -gt $rank[$slow]) {
             $slow = $s
-            $p90 = $null
-            if ($null -ne $rP90 -or $null -ne $wP90) { $p90 = $worstP90 }
+            $p90 = $rP90
+            if ($null -eq $p90 -or $wP90 -gt $p90) { $p90 = $wP90 }
             $slowVals = [ordered]@{ disk = $name; readAvgMs = $rAvg; writeAvgMs = $wAvg; p90Ms = $p90; highMs = $latHigh
-                readIntervals = $readCount; writeIntervals = $writeCount; activeIntervals = $activeCount; mediaKey = $diskType
-                window = (Get-FmpValue $D 'observation.actualSec') }
-            $slowConf = if ($activeCount -ge $minLatencySample -and $diskType -ne 'unknown') { 'medium' } else { 'low' }
+                readP90Ms = $rP90; writeP90Ms = $wP90; queueAvg = $qAvg; queueMax = $qMax
+                readPeakMs = $rMax; writePeakMs = $wMax
+                readAvgWithoutPeakMs = $avgWithoutPeak['read']; writeAvgWithoutPeakMs = $avgWithoutPeak['write']
+                readIntervals = $readCount; writeIntervals = $writeCount; activeIntervals = $activeCount
+                signalIntervals = $signalCount; mediaKey = $diskType; window = (Get-FmpValue $D 'observation.actualSec') }
+            $slowConf = if ($signalCount -ge $minLatencySample -and $diskType -ne 'unknown') { 'medium' } else { 'low' }
         }
     }
     $slowLimits = @('diag.lim.latency_no_universal', 'diag.lim.window_only')
     if ($null -ne $slowVals -and $slow -in @('yes', 'partial')) {
-        if ((Get-FmpDiagNumber $slowVals 'activeIntervals') -lt $minLatencySample) { $slowLimits += 'diag.lim.latency_small_sample' }
+        if ((Get-FmpDiagNumber $slowVals 'signalIntervals') -lt $minLatencySample) { $slowLimits += 'diag.lim.latency_small_sample' }
         if ([string]$slowVals['mediaKey'] -eq 'hdd') { $slowLimits += 'diag.lim.latency_hdd' }
     }
     if ($queueIncomplete -and $busy -eq 'no') { $busy = 'unknown' }
     if ($latencyIncomplete -and $slow -eq 'no') { $slow = 'unknown' }
     if ($slow -eq 'no' -and $idleDisks -gt 0) { $slowVals['idleDisks'] = $idleDisks }
     Write-Output (New-FmpDiagQuestion -Id 'storage_busy' -Area 'storage' -Answer $busy -Confidence 'medium' -Source 'observation.disk' -Window 'observation' -Values $busyVals -Limitations @('diag.lim.busy_not_fault', 'diag.lim.window_only') -Alternatives @('diag.alt.legit_io', 'diag.alt.background_tasks'))
-    Write-Output (New-FmpDiagQuestion -Id 'storage_slow' -Area 'storage' -Answer $slow -Confidence $slowConf -Source 'observation.disk' -Window 'observation' -Values $slowVals -Limitations $slowLimits -Alternatives @('diag.alt.heavy_io', 'diag.alt.virtual_disk'))
+    $slowQuestion = New-FmpDiagQuestion -Id 'storage_slow' -Area 'storage' -Answer $slow -Confidence $slowConf -Source 'observation.disk' -Window 'observation' -Values $slowVals -Limitations $slowLimits -Alternatives @('diag.alt.heavy_io', 'diag.alt.virtual_disk')
+    if ($slow -in @('yes', 'partial')) {
+        foreach ($direction in @('read', 'write')) {
+            $withoutPeak = Get-FmpDiagNumber $slowVals ($direction + 'AvgWithoutPeakMs')
+            if ((Get-FmpDiagNumber $slowVals ($direction + 'AvgMs')) -ge $latHigh -and $null -ne $withoutPeak -and $withoutPeak -lt $latHigh) {
+                Add-FmpDiagSupport -Question $slowQuestion -Key ('diag.sup.storage_latency_peak.' + $direction) -Values $slowVals
+            }
+        }
+        if ($null -ne (Get-FmpDiagNumber $slowVals 'queueAvg') -and $null -ne (Get-FmpDiagNumber $slowVals 'queueMax')) {
+            Add-FmpDiagSupport -Question $slowQuestion -Key 'diag.sup.storage_latency_queue' -Values $slowVals
+        }
+    }
+    Write-Output $slowQuestion
 }
 
 function Get-FmpDiagStorageHistoryQuestions {
@@ -928,9 +1013,8 @@ function Get-FmpDiagnosis {
         Add-FmpDiagInvestigationSupport -Questions $qs.ToArray() -D $Diagnostic -Map $storageMap
     }
     foreach ($q in $qs) { Set-FmpDiagRelevance -Question $q -Relevance (Get-FmpDiagRelevance $RuleConfig $Symptom ([string]$q['area'])) }
-    # A common window supports a hypothesis only when page reads were actually elevated.
-    $pagingHigh = Get-FmpDiagThreshold $RuleConfig 'pagesInputHighPerSec' 100
-    $memQ = @($qs | Where-Object { $_.id -eq 'memory_pressure' -and $_.answer -eq 'yes' -and $_.window -eq 'observation' -and $_.values.pagesAvg -ge $pagingHigh })
+    # Only repeated page reads coinciding with low RAM support paging as a contributor.
+    $memQ = @($qs | Where-Object { $_.id -eq 'memory_pressure' -and $_.answer -eq 'yes' -and $_.values.sustainedPaging -eq $true })
     foreach ($q in $qs) {
         if ($memQ.Count -gt 0 -and $q.id -in @('storage_busy', 'storage_slow') -and $q.answer -in @('yes', 'partial')) { Add-FmpDiagAlternative -Question $q -Key 'diag.alt.paging_io' }
     }
@@ -948,8 +1032,8 @@ function Get-FmpDiagnosis {
         if (-not $ansRank.ContainsKey([string]$q.answer)) { continue }
         # Low-relevance partial signals stay in the details: they are not what the person asked about.
         if ($q.relevance -eq 'low' -and $q.answer -eq 'partial') { continue }
-        # A partial latency signal from a short sample stays in the details: too few intervals to lead the report.
-        if ($q.id -eq 'storage_slow' -and $q.answer -eq 'partial' -and @($q.limitationKeys) -contains 'diag.lim.latency_small_sample') { continue }
+        # A latency signal with few corroborating intervals stays in the details.
+        if ($q.id -eq 'storage_slow' -and @($q.limitationKeys) -contains 'diag.lim.latency_small_sample') { continue }
         if ($q.id -eq 'storage_health' -and @($candidates | Where-Object { $_.kind -eq 'rule' }).Count -gt 0) { continue }
         # Detail of another finding: the mapped disk qualifies storage signals, and the timeout question replaces the raw count.
         if ($q.id -eq 'storage_device') { continue }
@@ -1131,6 +1215,15 @@ function Add-FmpDiagQuestionText {
         $Question['text'] = $crash.text
         $crashDetails = @($crash.details)
     }
+    elseif ($Question['id'] -eq 'memory_pressure' -and $Question['window'] -eq 'snapshot' -and $ans -in @('no', 'partial')) {
+        $Question['text'] = Get-FmpDiagText $Locales ('diag.q.memory_pressure.snapshot.' + $ans) $Question['values'] $Language
+    }
+    elseif ($Question['id'] -eq 'memory_pressure' -and $ans -eq 'yes') {
+        $values = $Question['values']
+        $key = if ($values['sustainedPaging'] -and $values['sustainedCommit']) { 'both' }
+               elseif ($values['sustainedPaging']) { 'paging' } else { 'commit' }
+        $Question['text'] = Get-FmpDiagText $Locales ('diag.q.memory_pressure.yes.' + $key) $values $Language
+    }
     elseif ($Question['id'] -eq 'storage_slow' -and $ans -eq 'no' -and (ConvertTo-FmpNullableInt (Get-FmpValue $Question['values'] 'idleDisks')) -gt 0) {
         $Question['text'] = Get-FmpDiagText $Locales 'diag.q.storage_slow.noIdle' $Question['values'] $Language
     }
@@ -1145,6 +1238,10 @@ function Add-FmpDiagQuestionText {
         $Question['text'] = $line + ': ' + (Get-FmpDiagText $Locales ('diag.state.' + $ans) $null $Language)
     }
     else { $Question['text'] = Get-FmpDiagText $Locales ('diag.q.' + $Question['id'] + '.' + $ans) $Question['values'] $Language }
+    if ($Question['id'] -eq 'memory_pressure' -and (Get-FmpValue $Question['values'] 'pageActivity') -eq $true) {
+        $activity = Get-FmpDiagText $Locales 'diag.q.memory_pressure.page_activity' $Question['values'] $Language
+        $Question['text'] += ' ' + $activity
+    }
     $Question['limitations'] = @(@($Question['limitationKeys']) | ForEach-Object { Get-FmpDiagText $Locales $_ $null $Language })
     $Question['alternatives'] = @(@($Question['alternativeKeys']) | ForEach-Object { Get-FmpDiagText $Locales $_ $null $Language })
     if ($Question.Contains('supportItems')) {

@@ -456,12 +456,19 @@ foreach ($q in @('memory_pressure', 'storage_busy', 'storage_slow', 'crash_histo
 $disk['avgQueue'] = [ordered]@{ count = 12; avg = 2; max = 20 }
 $disk['readLatencyMs'] = [ordered]@{ count = 1; avg = 80; max = 80; p90 = 80 }
 $disk['activeIntervals'] = 1
-$edges['observation']['memory']['availableMB']['avg'] = 350
-$edges['observation']['memory']['commitPct']['max'] = 95
+$edgeMemory = $edges['observation']['memory']
+$edgeMemory['availableMB'] = [ordered]@{ count = 12; avg = 350; min = 350; max = 350; p90 = 350 }
+$edgeMemory['commitPct'] = [ordered]@{ count = 12; avg = 95; min = 95; max = 95; p90 = 95 }
+$edgeMemory['pagesInputPerSec'] = [ordered]@{ count = 0; avg = $null; min = $null; max = $null; p90 = $null }
+foreach ($row in $edgeMemory['series']) {
+    $row['availableMB'] = 350
+    $row['commitPct'] = 95
+    $row['pagesInputPerSec'] = $null
+}
 $edgeDx = (Invoke-FmpDx -Doc $edges -Symptom 'slow').Dx
 # 0.2.3: a single slow interval is not a pattern; it stays unknown instead of a partial signal.
 Assert-FmpEqual -Name 'um unico intervalo de latencia alta nao vira sinal parcial' -Expected 'unknown' -Actual (Get-FmpQ $edgeDx 'storage_slow')['answer']
-Assert-FmpTrue -Name 'commit alto sem paginacao medida nao sustenta hipotese de I/O por paginacao' -Condition ((Get-FmpQ $edgeDx 'memory_pressure')['answer'] -eq 'yes' -and (Get-FmpQ $edgeDx 'storage_busy')['alternativeKeys'] -notcontains 'diag.alt.paging_io')
+Assert-FmpTrue -Name 'commit alto sem paginacao medida nao sustenta hipotese de I/O por paginacao' -Condition ((Get-FmpQ $edgeDx 'memory_pressure')['answer'] -eq 'yes' -and (Get-FmpQ $edgeDx 'memory_pressure')['values']['sustainedCommit'] -eq $true -and (Get-FmpQ $edgeDx 'storage_busy')['alternativeKeys'] -notcontains 'diag.alt.paging_io')
 $oldEvent = [ordered]@{ provider = 'Kernel-Power'; eventId = 41; count = 2; firstSeen = '2026-09-01T00:00:00Z'; lastSeen = '2026-09-02T00:00:00Z' }
 $edges['events']['logs']['System']['groups'] = @($oldEvent)
 $outside = Get-FmpDiagEventStats $edges 'System' 'Kernel-Power' @(41) '2026-11-21T00:00:00Z' 168

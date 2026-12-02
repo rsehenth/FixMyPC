@@ -86,6 +86,7 @@
       "procSustainedCores": 0.5,
       "memLowAvailablePct": 10,
       "memLowAvailableMB": 1024,
+      "memSustainedShare": 0.5,
       "pagesInputHighPerSec": 100,
       "commitHighPct": 90,
       "diskLatencyHighMs": 50,

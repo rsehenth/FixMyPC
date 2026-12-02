@@ -232,7 +232,7 @@ Start-FmpSuite '5. Pontuacao 100 com cobertura parcial e contagens separadas'
 Assert-FmpTrue -Name 'nota-base 100 com cobertura < 100%' -Condition ($q4.Score['score'] -eq 100 -and $q4.Score['coveragePct'] -lt 100) -Detail ('score=' + $q4.Score['score'] + ' cov=' + $q4.Score['coveragePct'])
 Assert-FmpTrue -Name 'leitura da nota explica falhas historicas fora da nota' -Condition ($t4 -match 'n\S+o acionaram nenhuma regra pontuada')
 Assert-FmpTrue -Name 'leitura da nota: nota alta nao significa computador perfeito' -Condition ($t4 -match 'n\S+o significa computador perfeito')
-Assert-FmpTrue -Name 'cobertura da investigacao mostra perguntas aplicaveis' -Condition ($t4 -match '\(\d+ de \d+ perguntas aplic')
+Assert-FmpTrue -Name 'cobertura da investigacao mostra perguntas prioritarias' -Condition ($t4 -match '\(\d+ de \d+ perguntas priorit')
 Assert-FmpTrue -Name 'contagens separadas: nota-base, investigacao, nao coletadas' -Condition ($t4 -match '0 achados na nota-base' -and $t4 -match '1 achado da investiga' -and $q4.Html -match '<span class="n">2</span> verifica\S+ n\S+o coletadas neste modo') -Detail 'count strip'
 Assert-FmpTrue -Name 'quadro de visao geral na abertura' -Condition ($q4.Html.IndexOf('class="glance"') -gt 0 -and $q4.Html.IndexOf('class="glance"') -lt $q4.Html.IndexOf('id="diagnosis"'))
 Assert-FmpTrue -Name 'proxima acao derivada do achado principal' -Condition ($q4.Html -match 'glance-next' -and $t4 -match 'Pr\S+xima a\S+o .{0,40}Monitor de Confiabilidade')
@@ -325,10 +325,17 @@ $idleDoc = New-SynDoc -Mode 'full'
 $idleItem = @($idleDoc['observation']['disks']['items'])[-1]
 foreach ($f in @('readLatencyMs', 'writeLatencyMs')) { $idleItem[$f] = [ordered]@{ count = 0; avg = $null; max = $null; p90 = $null } }
 $idleItem['activeIntervals'] = 0
+$idleItem['avgQueue'] = [ordered]@{ count = 12; avg = 0; max = 0 }
+$idleItem['readBytesPerSec'] = [ordered]@{ count = 12; avg = 0 }
+$idleItem['writeBytesPerSec'] = [ordered]@{ count = 12; avg = 0 }
 $idle = Invoke-SynPipeline -Doc $idleDoc
 $iq = Get-Q $idle.Dx 'storage_slow'
 Assert-FmpEqual -Name 'disco medido normal + disco ocioso: resposta "nao"' -Expected 'no' -Actual $iq['answer']
 Assert-FmpTrue -Name 'texto informa o disco ocioso nao medido' -Condition ($iq['text'] -match '1 disco ficou sem atividade na janela e n\S+o p\S+de ser medido') -Detail $iq['text']
+$idleItem['readBytesPerSec']['avg'] = 8192
+$missingTimers = @(Get-FmpDiagStorageQuestions $idleDoc $ruleConfig)[1]
+Assert-FmpTrue -Name 'atividade de disco sem temporizador fica inconclusiva e nao e marcada ociosa' -Condition (
+    $missingTimers['answer'] -eq 'unknown' -and $null -eq (Get-FmpValue $missingTimers 'values.idleDisks'))
 $onlyIdle = New-SynDoc -Mode 'full'
 foreach ($it2 in @($onlyIdle['observation']['disks']['items'])) { foreach ($f in @('readLatencyMs', 'writeLatencyMs')) { $it2[$f] = [ordered]@{ count = 0; avg = $null; max = $null; p90 = $null } }; $it2['activeIntervals'] = 0 }
 Assert-FmpEqual -Name 'todos os discos ociosos: continua inconclusivo' -Expected 'unknown' -Actual (Get-Q (Invoke-SynPipeline -Doc $onlyIdle).Dx 'storage_slow')['answer']
@@ -336,6 +343,142 @@ Assert-FmpEqual -Name 'todos os discos ociosos: continua inconclusivo' -Expected
 Assert-FmpTrue -Name 'CSS impressao: metodologia em duas colunas' -Condition ($css -match '#methodology ul\.limits\s*\{\s*columns:\s*2')
 
 # =====================================================================
+
+Start-FmpSuite '11. Gate final: memoria, privacidade, cobertura e latencia'
+function New-GateMemoryDoc {
+    param([object[]]$Available, [object[]]$Pages, [object[]]$Commit, [int]$Interval = 5)
+    $doc = New-SynDoc -Mode 'full'
+    $obs = $doc['observation']
+    $obs['intervals'] = $Available.Count
+    $obs['intervalSec'] = $Interval
+    $obs['actualSec'] = $Available.Count * $Interval
+    $mem = $obs['memory']
+    $mem['series'] = @(for ($i = 0; $i -lt $Available.Count; $i++) {
+        [ordered]@{ availableMB = $Available[$i]; pagesInputPerSec = $Pages[$i]; commitPct = $Commit[$i] }
+    })
+    foreach ($field in @('availableMB', 'pagesInputPerSec', 'commitPct')) {
+        $values = @($mem['series'] | ForEach-Object { $_[$field] } | Where-Object { $null -ne $_ } | Sort-Object)
+        $stats = $values | Measure-Object -Average -Minimum -Maximum
+        $mem[$field] = [ordered]@{ count = $values.Count; avg = $stats.Average; min = $stats.Minimum; max = $stats.Maximum; p90 = $null }
+    }
+    return $doc
+}
+
+$highRam = @(15517, 16400, 16400, 16400, 16400, 16400, 16400, 16400, 16873)
+$recordedRate = @(1641.9, 9, 538, 771, 80, 1100, 505, 360, 403.2)
+$lowRam = @(480) * 9
+$lowCommit = @(39.1) * 9
+$steadyPages = @(600) * 9
+$quietPages = @(0) * 9
+$highCommit = @(94) * 9
+$memory = @{
+    report = New-GateMemoryDoc $highRam $recordedRate $lowCommit
+    sustained = New-GateMemoryDoc $lowRam $steadyPages $lowCommit
+    lowOnly = New-GateMemoryDoc $lowRam $quietPages $lowCommit
+    peak = New-GateMemoryDoc $highRam (@(6000) + @(0) * 8) $lowCommit
+    lowWithPeak = New-GateMemoryDoc $lowRam (@(6000) + @(0) * 8) $lowCommit
+    incomplete = New-GateMemoryDoc $highRam (@($null) * 9) $lowCommit
+    converging = New-GateMemoryDoc $lowRam $steadyPages $highCommit
+    nonOverlapping = New-GateMemoryDoc (@(20) * 5 + @(1700) * 4) (@(0) * 5 + @(1500) * 4) $lowCommit
+    shortWindow = New-GateMemoryDoc $lowRam $steadyPages $lowCommit -Interval 1
+}
+$memory['shortWindow']['observation']['actualSec'] = 1
+$memory['report']['observation']['memory']['availableMB']['avg'] = 16347.6
+foreach ($expect in @(
+        @('report', 'no'), @('sustained', 'yes'), @('lowOnly', 'partial'), @('peak', 'no'),
+        @('lowWithPeak', 'partial'), @('incomplete', 'unknown'), @('converging', 'yes'),
+        @('nonOverlapping', 'partial'), @('shortWindow', 'partial'))) {
+    $q = Get-FmpDiagMemoryQuestion $memory[$expect[0]] $ruleConfig
+    Assert-FmpEqual -Name ('memoria: ' + $expect[0]) -Expected $expect[1] -Actual $q['answer']
+}
+$snapshot = @{ performance = @{ memory = @{ availablePct = 50; availableMB = 8192 } } }
+Assert-FmpEqual -Name 'snapshot com RAM livre e commit indisponivel fica inconclusivo' -Expected 'unknown' -Actual (
+    Get-FmpDiagMemoryQuestion $snapshot $ruleConfig)['answer']
+$reportMemory = Invoke-SynPipeline -Doc $memory['report']
+$m = Get-Q $reportMemory.San['diagnosis'] 'memory_pressure'
+Assert-FmpTrue -Name 'atividade de leitura com RAM disponivel: texto preservado e contextualizado no JSON' -Condition (
+    $m['text'].Contains('600,9') -and $m['text'] -match 'execut\S+veis') -Detail $m['text']
+Assert-FmpTrue -Name 'atividade de leitura com RAM disponivel: mesma explicacao no HTML' -Condition (
+    (Get-Text $reportMemory.Html).Contains($m['text'])) -Detail $m['text']
+Assert-FmpTrue -Name 'atividade de leitura sem pressao nao entra nos achados' -Condition (
+    @($reportMemory.Dx['keyFindings'] | Where-Object { $_['id'] -eq 'memory_pressure' }).Count -eq 0)
+Assert-FmpTrue -Name 'RAM baixa e dados convergentes preservam as duas evidencias' -Condition (
+    (Get-FmpDiagMemoryQuestion $memory['converging'] $ruleConfig)['values']['sustainedPaging'] -eq $true -and
+    (Get-FmpDiagMemoryQuestion $memory['converging'] $ruleConfig)['values']['sustainedCommit'] -eq $true)
+
+$highCommitOnly = Invoke-SynPipeline -Doc (New-GateMemoryDoc $highRam $quietPages $highCommit) -Lang 'en'
+$commitFinding = $highCommitOnly.San['diagnosis']['keyFindings'] | Where-Object { $_['id'] -eq 'memory_pressure' }
+Assert-FmpTrue -Name 'commit alto com RAM disponivel nao atribui o sinal a falta de RAM' -Condition (
+    $commitFinding['answer'] -eq 'partial' -and $commitFinding['hypothesis'].Contains('or high commit') -and
+    -not $commitFinding['hypothesis'].StartsWith('Lack of available memory'))
+
+$versions = @('1.2.3', '1.2.3.4', '2.0.300.7', '1.2.3-beta.2+build.42',
+    '192.168.0.17', '8.8.8.8', '2001:db8:1:2:3:4:5:6', 'fe80::4%12', '::ffff:192.0.2.8',
+    'https://8.8.4.4:443/a', 'https://[2001:db8::1]/a', 'http://127.1/a', 'http://[::ffff:192.0.2.8]/a',
+    'C:\Users\Synthetic-User\app\1.2.3.4', 'tcp=10.0.2.7 build=10.0.26100.1742', '255.255.255.255', '001.002.003.004', '2001:db8::192.0.2.8', '2001:db8:1:2:3:4:192.0.2.8')
+$masked = @('1.2.3', '<IP>', '2.0.300.7', '1.2.3-beta.2+build.42',
+    '<IP>', '<IP>', '<IP>', '<IP>', '<IP>',
+    '<Path>', '<Path>', '<Path>', '<Path>',
+    '<Path>', 'tcp=<IP> build=10.0.26100.1742', '<IP>', '<IP>', '<IP>', '<IP>')
+$versionDoc = @{ advanced = @{ installedApps = @{ items = @(foreach ($v in $versions) { @{ displayVersion = $v } }) } }
+    displayVersion = '1.2.3.4'; arbitrary = '1.2.3.4'; bareBuild = '2.0.300.7'; path = 'C:\Users\Synthetic-User\app.exe' }
+$sanVersions = ConvertTo-FmpSanitizedDiagnostic $versionDoc
+for ($i = 0; $i -lt $versions.Count; $i++) {
+    Assert-FmpEqual -Name ('versao tipada e privacidade: caso ' + $i) -Expected $masked[$i] -Actual $sanVersions['advanced']['installedApps']['items'][$i]['displayVersion']
+}
+Assert-FmpTrue -Name 'privacidade fora da lista de aplicativos e em caminhos tipados' -Condition (
+    $sanVersions['displayVersion'] -eq '<IP>' -and $sanVersions['arbitrary'] -eq '<IP>' -and $sanVersions['bareBuild'] -eq '<IP>' -and $sanVersions['path'] -eq '<Redacted>')
+
+$diskDoc = New-SynDoc -Mode 'full' -AppCrashes 0 -DotNet 0 -Services 0 -Hangs 0
+$disk = $diskDoc['observation']['disks']['items'][-1]
+$disk['readLatencyMs'] = [ordered]@{ count = 1; avg = 120; p90 = 120 }
+$disk['writeLatencyMs'] = [ordered]@{ count = 9; avg = 10.5; p90 = 12 }
+$disk['activeIntervals'] = 9
+$q = @(Get-FmpDiagStorageQuestions $diskDoc $ruleConfig)[1]
+Assert-FmpTrue -Name 'um pico de leitura nao herda a quantidade de amostras da gravacao' -Condition ($q['answer'] -notin @('yes', 'partial'))
+$disk['readLatencyMs'] = [ordered]@{ count = 2; avg = 62; p90 = 73 }
+$q = @(Get-FmpDiagStorageQuestions $diskDoc $ruleConfig)[1]
+Assert-FmpTrue -Name 'duas leituras lentas: baixa confianca mesmo com nove intervalos de gravacao' -Condition (
+    $q['confidence'] -eq 'low' -and @($q['limitationKeys']) -contains 'diag.lim.latency_small_sample')
+$disk['readLatencyMs'] = [ordered]@{ count = 9; avg = 62; min = 52; max = 102; p90 = 102 }
+$q = @(Get-FmpDiagStorageQuestions $diskDoc $ruleConfig)[1]
+Assert-FmpTrue -Name 'HDD com media alta mesmo sem o pico: leitura continua alta' -Condition (
+    $q['answer'] -eq 'yes' -and $q['values']['readAvgWithoutPeakMs'] -eq 57)
+$disk['readLatencyMs'] = [ordered]@{ count = 9; avg = 61.95; min = 0.27; max = 470.17; p90 = 470.17 }
+$disk['writeLatencyMs'] = [ordered]@{ count = 9; avg = 10.52; min = 0.25; max = 59.9; p90 = 59.9 }
+$disk['avgQueue'] = [ordered]@{ count = 9; avg = 0.64; max = 1.53 }
+foreach ($field in @('memory', 'intervals', 'intervalSec', 'actualSec')) { $diskDoc['observation'][$field] = $memory['report']['observation'][$field] }
+$diskDoc['advanced']['installedApps'] = [ordered]@{ status = 'pass'; totalCount = 3; truncated = $false; items = @(
+    [ordered]@{ displayName = ('SyntheticApplicationWithLongUnbrokenName' * 2); displayVersion = '2.0.300.7'; publisher = 'Synthetic' },
+    [ordered]@{ displayName = 'Synthetic Ambiguous Version'; displayVersion = '1.2.3.4'; publisher = 'Synthetic' },
+    [ordered]@{ displayName = 'Synthetic Private Publisher'; displayVersion = '1.2.3'; publisher = 'C:\Users\Synthetic-User\data' }) }
+foreach ($lang in @('pt-BR', 'en')) {
+    $pipeline = Invoke-SynPipeline -Doc $diskDoc -Lang $lang
+    $q = Get-Q $pipeline.San['diagnosis'] 'storage_slow'
+    $text = Get-Text $pipeline.Html
+    $coverage = if ($lang -eq 'en') { 'Priority questions with evidence' } else { 'Perguntas priorit\S+rias com evid\S+ncias' }
+    $caveat = if ($lang -eq 'en') { 'across all priorities' } else { 'em todas as prioridades' }
+    $load = if ($lang -eq 'en') { 'workload could not be characterized' } else { 'o tipo de carga \S+ desconhecido' }
+    $meanWithoutPeak = if ($lang -eq 'en') { '10.9 ms' } else { '10,9 ms' }
+    $p90 = if ($lang -eq 'en') { '470.2 ms' } else { '470,2 ms' }
+    Assert-FmpTrue -Name ('HDD: latencia observada, p90, fila e carga desconhecida ' + $lang) -Condition (
+        $q['answer'] -eq 'partial' -and $q['confidence'] -eq 'medium' -and $q['text'].Contains('62 ms') -and
+        $q['text'].Contains($p90) -and $q['values']['queueAvg'] -eq 0.64 -and
+        $q['values']['readAvgWithoutPeakMs'] -eq 10.92 -and ($q['supporting'] -join ' ').Contains($meanWithoutPeak) -and
+        ($q['limitations'] -join ' ') -match $load -and $text -match $load -and $text.Contains($meanWithoutPeak))
+    $detailOnly = ConvertTo-FmpSerializable -Value $pipeline.San
+    $detailOnly['diagnosis']['keyFindings'] = @($detailOnly['diagnosis']['keyFindings'] | Where-Object { $_['id'] -ne 'storage_slow' })
+    $detailHtml = Get-Text (Get-FmpHtmlReportText -Diagnostic $detailOnly -Synthetic:$true)
+    Assert-FmpTrue -Name ('pico e carga aparecem no HTML mesmo fora dos achados principais ' + $lang) -Condition (
+        $detailHtml -match $load -and $detailHtml.Contains($meanWithoutPeak))
+    Assert-FmpTrue -Name ('cobertura distingue prioridade e total ' + $lang) -Condition (
+        $pipeline.Dx['coveragePct'] -eq 100 -and $pipeline.Score['coveragePct'] -lt 100 -and
+        $text -match $coverage -and $text.Contains($caveat) -and $pipeline.Missing.Count -eq 0)
+    Assert-FmpTrue -Name ('HTML escapa mascaras e preserva o build tipado ' + $lang) -Condition (
+        $pipeline.Html.Contains('&lt;IP&gt;') -and $pipeline.Html.Contains('&lt;Path&gt;') -and
+        $pipeline.Html.Contains('2.0.300.7') -and -not $pipeline.Html.Contains('Synthetic-User'))
+}
+
 if ($RenderDir -ne '') {
     Set-FmpAllowedWriteRoot $RenderDir
     New-FmpOutputDirectory $RenderDir
@@ -344,6 +487,13 @@ if ($RenderDir -ne '') {
             $r = Invoke-SynPipeline -Doc (New-SynDoc -Mode $c[1]) -Lang $lang
             Write-FmpUtf8File -Path (Join-Path $RenderDir ($c[0] + '.' + $lang + '.html')) -Text $r.Html
         }
+    }
+    foreach ($lang in @('pt-BR', 'en')) {
+        $r = Invoke-SynPipeline -Doc $diskDoc -Lang $lang
+        Write-FmpUtf8File -Path (Join-Path $RenderDir ('release-gate.' + $lang + '.html')) -Text $r.Html
+        Write-FmpUtf8File -Path (Join-Path $RenderDir ('release-gate.' + $lang + '.json')) -Text (ConvertTo-Json -InputObject $r.San -Depth 48)
+        $r.San['diagnosis']['keyFindings'] = @($r.San['diagnosis']['keyFindings'] | Where-Object { $_['id'] -ne 'storage_slow' })
+        Write-FmpUtf8File -Path (Join-Path $RenderDir ('release-detail.' + $lang + '.html')) -Text (Get-FmpHtmlReportText -Diagnostic $r.San -Synthetic:$true)
     }
     Write-Host ('Rendered synthetic reports to ' + $RenderDir)
 }

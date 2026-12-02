@@ -496,7 +496,7 @@ function Get-FmpFindingsSectionHtml {
 # Executive summary (score, coverage, confidence, severity counts)
 # ---------------------------------------------------------------------
 function Get-FmpDxCounts {
-    # Investigation counts derived from the diagnosis object (no new data): applicable questions answered,
+    # Investigation counts derived from the diagnosis object: priority questions with usable evidence,
     # checks skipped by the chosen mode, and history questions with recorded occurrences.
     param([object]$Dx)
     $qs = @(Get-FmpValue $Dx 'questions' | Where-Object { $null -ne $_ })
@@ -654,7 +654,7 @@ function Get-FmpSummaryBodyHtml {
         $dxSub = ''
         if ($null -ne $dxCoverage) {
             $dxCovText = Format-FmpPercent -Value $dxCoverage -Language $script:FmpLanguage
-            # The percentage covers only the questions applicable to the symptom, never every check of the system.
+            # Match the high-relevance denominator in Get-FmpDiagnosis.
             $dxSub = ' <span class="sub">' + (Get-FmpEsc (Get-FmpText 'report.diag.coverage.of' -Vals @((Get-FmpNum -Value $dxCounts.answered), (Get-FmpNum -Value $dxCounts.relevant)))) + '</span>'
         }
         [void]$sb.Append('<div><dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.coverage')) + '</dt><dd>' + (Get-FmpEsc $dxCovText) + $dxSub + '</dd></div>')
@@ -1644,7 +1644,11 @@ function Get-FmpDiagnosisSectionHtml {
     }
     $cov = Get-FmpValue $Dx 'coveragePct'
     $covText = Get-FmpText 'report.value.unavailable'
-    if ($null -ne $cov) { $covText = Format-FmpPercent -Value $cov -Language $script:FmpLanguage }
+    if ($null -ne $cov) {
+        $counts = Get-FmpDxCounts $Dx
+        $covText = (Format-FmpPercent -Value $cov -Language $script:FmpLanguage) + ' ' +
+            (Get-FmpText 'report.diag.coverage.of' -Vals @((Get-FmpNum -Value $counts.answered), (Get-FmpNum -Value $counts.relevant)))
+    }
     [void]$sb.Append('<div><dt>' + (Get-FmpEsc (Get-FmpText 'report.diag.coverage')) + '</dt><dd>' + (Get-FmpEsc $covText) + '</dd></div>')
     [void]$sb.Append('</dl>')
 
@@ -2050,11 +2054,17 @@ function Get-FmpObservationSectionHtml {
         # Two columns instead of six: the answer gets the width, and source/confidence/relevance travel as one
         # meta line under the question, so print columns never shrink to a few letters ("perfor|mance").
         [void]$sb.Append('<div class="scroll-x"><table class="data stack qtable"><thead><tr><th scope="col">' + (Get-FmpEsc (Get-FmpText 'report.obs.col.question')) + '</th><th scope="col">' + (Get-FmpEsc (Get-FmpText 'report.obs.col.answer')) + '</th></tr></thead><tbody>')
+        $storageIsFinding = @(Get-FmpValue $dx 'keyFindings' | Where-Object { (Get-FmpValue $_ 'id') -eq 'storage_slow' }).Count -gt 0
         foreach ($q in @(Get-FmpValue $dx 'questions')) {
             $meta = (Get-FmpText ('confidence.' + [string](Get-FmpValue $q 'confidence'))) + ' ' + [char]0x00B7 + ' ' + (Get-FmpText ('report.diag.relevance.' + [string](Get-FmpValue $q 'relevance'))) + ' ' + [char]0x00B7 + ' ' + [string](Get-FmpValue $q 'source')
             $metaLabel = (Get-FmpText 'report.field.confidence') + ' / ' + (Get-FmpText 'report.obs.col.relevance') + ' / ' + (Get-FmpText 'report.obs.col.source')
             [void]$sb.Append('<tr><td data-label="' + (ConvertTo-FmpHtmlAttr (Get-FmpText 'report.obs.col.question')) + '"><strong>' + (Get-FmpEsc (Get-FmpText ('diag.q.' + [string](Get-FmpValue $q 'id') + '.label'))) + '</strong><span class="qmeta" title="' + (ConvertTo-FmpHtmlAttr $metaLabel) + '">' + (Get-FmpEsc $meta) + '</span></td>')
             [void]$sb.Append('<td data-label="' + (ConvertTo-FmpHtmlAttr (Get-FmpText 'report.obs.col.answer')) + '">' + (Get-FmpDiagAnswerBadge -Answer ([string](Get-FmpValue $q 'answer'))) + ' ' + (ConvertTo-FmpNoBreakIds (Get-FmpEsc (Get-FmpValue $q 'text'))))
+            # Keep the disk evidence with the answer when it has no main finding card.
+            if (-not $storageIsFinding -and (Get-FmpValue $q 'id') -eq 'storage_slow' -and (Get-FmpValue $q 'answer') -in @('yes', 'partial')) {
+                $context = @(@(Get-FmpValue $q 'supporting') + @(Get-FmpValue $q 'limitations') | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+                if ($context.Count -gt 0) { [void]$sb.Append('<span class="qalt">' + (ConvertTo-FmpNoBreakIds (Get-FmpEsc ($context -join ' '))) + '</span>') }
+            }
             $alts = @(Get-FmpValue $q 'alternatives' | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
             if ($alts.Count -gt 0) { [void]$sb.Append('<span class="qalt">' + (Get-FmpEsc ((Get-FmpText 'report.diag.f.alternatives') + ': ' + ($alts -join ' '))) + '</span>') }
             [void]$sb.Append('</td></tr>')

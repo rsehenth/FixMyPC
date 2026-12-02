@@ -27,7 +27,7 @@ function Get-FmpRedactionCount {
 }
 
 function Hide-FmpSensitiveValue {
-    param([object]$Value, [string]$FieldName = '', [string[]]$PrivateIdentifiers = @())
+    param([object]$Value, [string]$FieldName = '', [string[]]$PrivateIdentifiers = @(), [switch]$InstalledAppVersion)
     if ($null -eq $Value) { return $null }
     if ($Value -isnot [string]) { return $Value }
     $s = $Value
@@ -78,9 +78,18 @@ function Hide-FmpSensitiveValue {
     $new = [regex]::Replace($s, '\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b', '<Guid>')
     if ($new -ne $s) { $count++; $s = $new }
 
-    # IPv4 addresses.
-    $new = [regex]::Replace($s, '\b(?:\d{1,3}\.){3}\d{1,3}\b', '<IP>')
+    # IPv6 with a dotted tail must be masked as one address before IPv4 scrubbing.
+    $mappedPattern = '(?i)(?<![\w:])(?:(?:[0-9a-f]{1,4}:){6}|(?:(?:[0-9a-f]{1,4}:){0,4}[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){0,5})(?:\d{1,3}\.){3}\d{1,3}(?:%[\w.-]+)?(?![\w:])'
+    $new = [regex]::Replace($s, $mappedPattern, '<IP>')
     if ($new -ne $s) { $count++; $s = $new }
+
+    # Read the whole typed version before any IP exception. An exact dotted quad
+    # that could be an IPv4 address stays private even in untrusted DisplayVersion.
+    $versionOnly = $InstalledAppVersion -and $s -cmatch '\A(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){3}\z'
+    if (-not $versionOnly -or @($s.Split('.') | Where-Object { [int]$_ -gt 255 }).Count -eq 0) {
+        $new = [regex]::Replace($s, '\b(?:\d{1,3}\.){3}\d{1,3}\b', '<IP>')
+        if ($new -ne $s) { $count++; $s = $new }
+    }
 
     # IPv6: full 8-group form, or any compressed form with "::" (times such as 11:54:00 never contain "::").
     $new = [regex]::Replace($s, '(?i)(?<![\w:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?|::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}))(?:%\w+)?(?![\w:])', '<IP>')
@@ -94,7 +103,7 @@ function Hide-FmpSensitiveValue {
     $new = [regex]::Replace($s, '\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b', '<Email>')
     if ($new -ne $s) { $count++; $s = $new }
 
-    $new = [regex]::Replace($s, '(?i)(?:<UserProfile>[\\/]|[a-z]:[\\/]|\\\\)[^;\r\n]+', '<Path>')
+    $new = [regex]::Replace($s, '(?i)(?:https?://|<UserProfile>[\\/]|[a-z]:[\\/]|\\\\)[^;\r\n]+', '<Path>')
     if ($new -ne $s) { $count++; $s = $new }
 
     foreach ($identifier in $PrivateIdentifiers) {
@@ -193,7 +202,8 @@ function ConvertTo-FmpSanitizedDiagnostic {
             if ($field -in @('name', 'names', 'provider', 'displayName', 'friendlyName', 'deviceName', 'items', 'file', 'publisher', 'detail', 'note')) {
                 $identifiers = $PrivateIdentifiers
             }
-            $s = Hide-FmpSensitiveValue -Value $sIn -FieldName $field -PrivateIdentifiers $identifiers
+            $isInstalledAppVersion = $path -cmatch '^advanced\.installedApps\.items\[[0-9]+\]\.displayVersion$'
+            $s = Hide-FmpSensitiveValue -Value $sIn -FieldName $field -PrivateIdentifiers $identifiers -InstalledAppVersion:$isInstalledAppVersion
             return Limit-FmpString $s $MaxStringLength
         }
 
