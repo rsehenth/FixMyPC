@@ -5,7 +5,7 @@
 > **Status**
 > - **Source code:** available in this repository under the [MIT License](LICENSE). Copyright (c) 2026 Lucas Sehenth.
 > - **FIX MY PC 2.0:** development complete and approved for **supervised personal use, with caveats**.
-> - **Packaged release (ZIP):** not released yet. Full-mode validation on physical hardware and release checksums are pending.
+> - The **`v0.2.4-preview` source release candidate** was verified offline and is pending publication.
 
 FIX MY PC is a read-only diagnostic tool for Windows. It runs real local checks,
 applies a deterministic rule set and produces an offline HTML report and a
@@ -56,11 +56,11 @@ audit or a substitute for professional diagnosis.
 | Item | State |
 |---|---|
 | Source code | Published in this repository under the MIT License |
-| Development | **FIX MY PC 2.0 complete** (Phases A, B and C), approved for **supervised personal use, with caveats** (tool version 0.2.3-preview) |
+| Development | **FIX MY PC 2.0 complete** (Phases A, B and C), approved for **supervised personal use, with caveats** (source release candidate 0.2.4-preview) |
 | Simple mode | Validated in one supervised run on Windows 11 Enterprise with Windows PowerShell 5.1 |
-| Full mode (2.0) | Real `standard` and `deep` audits completed in a supervised Windows 11 VM with standard user permissions. Verdict **approved with caveats**. Physical-hardware validation is pending |
+| Full mode | Real `standard` and `deep` audits were completed in a supervised Windows 11 VM with standard user permissions under 2.0. This was **approved with caveats**. The 0.2.3-preview release also had a supervised Full run on physical hardware |
 | Windows 10, PowerShell 7 | Not validated and not supported |
-| Packaged release (ZIP) | **Not released.** Pending: Full-mode validation on physical hardware and checksums for the release package. The artwork and naming review (`LEGAL-REVIEW`) was closed by the owner on 2026-11-26; it was not a professional legal review |
+| Packaged release (ZIP) | **Not released.** The 0.2.4-preview candidate is for source distribution. The artwork and naming review (`LEGAL-REVIEW`) was closed by the owner on 2026-11-26; it was not a professional legal review |
 
 Current release items are in [`distribution-manifest.json`](distribution-manifest.json)
 and [`NOTICE.md`](NOTICE.md). The documents in `docs/reviews/` are dated
@@ -283,18 +283,18 @@ report says "not verified" and the tool does not elevate.
 
 ### Install the skill from source
 
-Install the `v0.2.3-preview` release tag. In PowerShell, choose one destination:
+After `v0.2.4-preview` is published, choose one installation destination in PowerShell.
 
 ```powershell
 # Codex (user scope)
-git clone --branch v0.2.3-preview https://github.com/rsehenth/FixMyPC.git "$HOME/.agents/skills/fixmypc"
+git clone --branch v0.2.4-preview https://github.com/rsehenth/FixMyPC.git "$HOME/.agents/skills/fixmypc"
 # Claude Code (user scope; alternatively use <project>/.claude/skills/fixmypc)
-git clone --branch v0.2.3-preview https://github.com/rsehenth/FixMyPC.git "$HOME/.claude/skills/fixmypc"
+git clone --branch v0.2.4-preview https://github.com/rsehenth/FixMyPC.git "$HOME/.claude/skills/fixmypc"
 ```
 
 Create the parent directory if needed. Each destination must not already exist. Restart the agent if needed, then use `$fixmypc audit` in Codex or `/fixmypc audit` in Claude Code. Starting the skill is not authorization for an audit.
 
-To update, first check `git status` in the installed skill directory. Preserve or back up any local changes; do not overwrite them. For a clean Git clone, fetch the desired release tag and check it out explicitly: `git fetch origin tag v0.2.3-preview` then `git checkout --detach v0.2.3-preview`. For a non-Git installation, install into a new directory and compare or back up your changes before replacing anything.
+To update, first check `git status` in the installed skill directory. Preserve or back up any local changes; do not overwrite them. Once the tag is published, fetch it in a clean Git clone and check it out explicitly. Run `git fetch origin tag v0.2.4-preview`, then `git checkout --detach v0.2.4-preview`. For a non-Git installation, install into a new directory and compare or back up your changes before replacing anything.
 
 [`SKILL.md`](SKILL.md) turns this repository into an
 [Agent Skills](https://agentskills.io) skill (Claude Code and Codex-compatible
@@ -343,7 +343,7 @@ receives.
 - **A clean report is not a guarantee.** Rules are conservative and sample a
   point in time; absence of findings does not prove absence of problems.
 - **Limited compatibility.** Only the environment under
-  [Requirements](#requirements) has been exercised. Full mode has only been exercised in a supervised VM.
+  [Requirements](#requirements) has been exercised. The 0.2.4-preview candidate was checked offline.
   GPU and VRAM counters, real TCP port exhaustion and administrator-only paths
   remain unverified. Incident-time correlation was covered only with synthetic data.
 - **Smaller known gaps:** shortcut (`.lnk`) startup targets are not resolved;

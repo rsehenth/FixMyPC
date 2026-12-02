@@ -1,5 +1,5 @@
 # =====================================================================
-# FIX MY PC: PC Diagnostic & Audit Skill - v0.2.3-preview
+# FIX MY PC: PC Diagnostic & Audit Skill - v0.2.4-preview
 # Entry point. Read-only Windows audit producing HTML + JSON reports.
 #
 # Usage examples:

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.4-preview - Unreleased
+
+### Fixed
+
+- **Memory pressure.** High page-read activity is explained on its own when RAM
+  remains available. A sustained pressure finding requires low available RAM to
+  coincide with elevated page reads or high commit in consecutive intervals
+  and in at least half of the sampled intervals.
+- **Storage latency.** Reads and writes are evaluated separately. The report
+  explains when one slow interval drives the average and states when the
+  workload could not be characterized. When a peak drives a high average, the
+  supported latency finding is reported as a partial signal.
+- **Coverage.** The report explains that investigation coverage counts priority
+  questions with evidence, including partial answers. The overall count of
+  inconclusive questions and the checks that contribute to base-score coverage
+  keep their original scopes and denominators.
+- **Sanitization.** Unambiguous builds in typed application version fields stay
+  readable. IP addresses and values that could be either a version or an
+  address remain masked.
+
+The native SMART readers and per-run consent policy are preserved. The
+diagnostic JSON schema remains compatible. Validation used synthetic fixtures
+and an offline replay of previously collected sanitized evidence.
+
 ## 0.2.3-preview - 2026-12-01
 
 Quality release driven by the 0.2.2-preview physical audits. No collector,

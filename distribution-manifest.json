@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "product": "FIX MY PC: PC Diagnostic & Audit Skill",
-  "version": "0.2.3-preview",
-  "status": "0.2.3-preview (published 2026-12-01): source distribution under MIT. Quick and Full modes were checked on the owner's physical hardware in supervised chat runs, including native SMART on four disks. No separate release package or checksums are provided. This manifest authorizes no real audit.",
+  "version": "0.2.4-preview",
+  "status": "0.2.4-preview (release candidate, pending publication). Source distribution under MIT. Validation used synthetic fixtures and an offline replay of existing sanitized evidence. No separate release package or checksums are provided. This manifest authorizes no real audit.",
   "note": "Every file in the repository must match exactly one group below. tools/Test-DistributionManifest.ps1 fails on unclassified files, on patterns that match nothing, and on forbidden names inside the runtime package. Patterns are relative, use '/' and '*' (which also crosses folders).",
   "runtime": [
     "fixmypc.ps1",
